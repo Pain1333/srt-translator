@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}{{ page.title }}{% endblock %}
+{% block description %}{{ page.description }}{% endblock %}
+
+{% block header %}
+<h1>{{ page.h1 }}</h1>
+<p>{{ page.lead }}</p>
+{% endblock %}
+
+{% block content %}
+<!-- SEO-вводный текст -->
+<div class="card seo-intro" style="padding:20px 24px;margin-top:0">
+  <p>{{ page.intro }}</p>
+</div>
+
+<!-- ... и дальше весь остальной контент как в index.html (trial-counter, форма, видео, preview) ... -->
