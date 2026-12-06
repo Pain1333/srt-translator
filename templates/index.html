@@ -1,1 +1,594 @@
+{% extends "base.html" %}
+{% block title %}Переводчик субтитров — SRT, ASS, VTT, LRC{% endblock %}
 
+{% block content %}
+
+<div class="benefits">
+  <div class="benefit">
+    <div class="benefit-icon">🎨</div>
+    <div class="benefit-body">
+      <h3>Стили ASS/SSA сохраняются</h3>
+      <p>Теги защищены от перевода и проверяются после него.</p>
+    </div>
+  </div>
+  <div class="benefit">
+    <div class="benefit-icon">⏱️</div>
+    <div class="benefit-body">
+      <h3>Retiming CPS</h3>
+      <p>Если перевод длинный — автоматически удлиняем тайминг.</p>
+    </div>
+  </div>
+  <div class="benefit">
+    <div class="benefit-icon">📏</div>
+    <div class="benefit-body">
+      <h3>Проверка длины</h3>
+      <p>Строки >42 символов подсвечиваются (Netflix).</p>
+    </div>
+  </div>
+  <div class="benefit">
+    <div class="benefit-icon">🎬</div>
+    <div class="benefit-body">
+      <h3>Видео и аудио</h3>
+      <p>MP4, MOV, MP3 → Whisper → SRT → перевод.</p>
+    </div>
+  </div>
+</div>
+
+<div id="historyCard" class="card" style="display:none">
+  <h3 style="font-size:15px;margin-bottom:12px;font-weight:600">📁 Недавние задачи</h3>
+  <div id="historyList" style="font-size:13px"></div>
+</div>
+
+{% if not unlimited %}
+<div class="trial-counter {% if trials_left == 1 %}low-trials{% endif %}">
+  {% if trials_left > 0 %}
+    Бесплатных попыток осталось: <strong>{{ trials_left }} из {{ free_trials_total }}</strong>
+  {% else %}
+    <strong>Бесплатные попытки исчерпаны.</strong>
+    {% if payments_enabled %}
+      <br><button id="payBtn" type="button" class="pay-btn">Подписка на 30 дней — 299 ₽</button>
+    {% endif %}
+  {% endif %}
+</div>
+{% endif %}
+
+<form class="card" id="form" enctype="multipart/form-data">
+  <label class="drop" id="drop">
+    <strong>Выберите файлы субтитров</strong>
+    <span>или перетащите сюда (до {{ max_files }} файлов, каждый до 5 МБ)</span>
+    <input type="file" name="files" id="file" accept=".srt,.ass,.ssa,.vtt,.sub,.lrc" multiple required>
+  </label>
+  <div class="file-list" id="fileList"></div>
+
+  <div class="field">
+    <label class="text-label">Движок перевода</label>
+    <div class="engine-grid">
+      {% for key, label in engines.items() %}
+        {% set unavailable = (key == 'yandexgpt' and not yandexgpt_available) or (key == 'gigachat' and not gigachat_available) or (key == 'hybrid' and not (yandexgpt_available and gigachat_available)) %}
+        <label class="engine-option {% if key == 'yandexgpt' %}selected{% endif %} {% if unavailable %}disabled{% endif %}" data-engine="{{ key }}">
+          <input type="radio" name="engine" value="{{ key }}" {% if key == 'yandexgpt' %}checked{% endif %} {% if unavailable %}disabled{% endif %}>
+          <h4>{% if key == 'yandexgpt' %}🎯 YandexGPT{% elif key == 'gigachat' %}🧠 GigaChat{% else %}⚡ Гибрид{% endif %}</h4>
+          <p>{% if key == 'yandexgpt' %}Точность{% elif key == 'gigachat' %}Контекст{% else %}YandexGPT + GigaChat{% endif %}</p>
+        </label>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="field">
+    <label class="text-label" for="lang">Язык перевода</label>
+    <select name="target_lang" id="lang" required>
+      {% for code, name in languages.items() %}
+        <option value="{{ code }}" {% if code == 'en' %}selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+  </div>
+
+  <div class="field">
+    <label class="text-label" for="glossaryInput">Глоссарий (опционально)</label>
+    <textarea id="glossaryInput" placeholder="Один термин на строку: Stark → Старк&#10;Hogwarts → Хогвартс" rows="3"></textarea>
+    <small style="font-size:12px;color:var(--muted);display:block;margin-top:6px">До 10 пар. Если не заполнить — построим автоматически.</small>
+  </div>
+
+  <div class="field">
+    <label class="text-label" for="outputFormat">Формат результата</label>
+    <select name="output_format" id="outputFormat" required>
+      <option value="original" selected>Как в оригинале</option>
+      <option value="txt">Только текст (.txt)</option>
+    </select>
+  </div>
+
+  <div class="checkbox-field">
+    <label>
+      <input type="checkbox" name="bilingual" id="bilingual" value="1">
+      <span>Двуязычные субтитры</span>
+    </label>
+    <small>Оригинал + перевод в каждой реплике</small>
+  </div>
+
+  <button type="submit" id="btn" {% if not unlimited and trials_left == 0 %}disabled{% endif %}>
+    {% if not unlimited and trials_left == 0 %}Оформите подписку{% else %}Перевести{% endif %}
+  </button>
+
+  <div class="progress-wrap" id="progressWrap">
+    <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+    <div class="progress-text" id="progressText">Подготовка…</div>
+    <div style="text-align:center;margin-top:10px">
+      <button type="button" id="cancelBtn" style="display:none;width:auto;padding:6px 16px;font-size:12px;background:#dc2626">Отменить</button>
+    </div>
+  </div>
+  <div class="status" id="status"></div>
+  <div class="formats">
+    <code>.srt</code> <code>.ass</code> <code>.ssa</code> <code>.vtt</code> <code>.sub</code> <code>.lrc</code>
+  </div>
+</form>
+
+<div class="card">
+  <h3 style="font-size:15px;margin-bottom:8px;font-weight:600">🎬 Видео или аудио → субтитры</h3>
+  <p style="font-size:12px;color:var(--muted);margin-bottom:14px">
+    Загрузите MP4, MOV, MKV, MP3 или WAV — распознаем речь через Whisper и переведём.
+  </p>
+  <form id="videoForm" enctype="multipart/form-data">
+    <input type="file" id="videoFile" name="file" accept=".mp4,.mov,.mkv,.avi,.webm,.mp3,.wav,.m4a,.aac,.ogg,.flac" style="width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:var(--radius-sm);font-family:inherit">
+    <select name="videoLang" id="videoLang" style="margin-bottom:10px">
+      {% for code, name in languages.items() %}
+        <option value="{{ code }}" {% if code == 'en' %}selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="btn-primary" style="width:100%">Распознать и перевести</button>
+  </form>
+  <div id="videoStatus" style="font-size:13px;color:var(--muted);margin-top:10px"></div>
+</div>
+
+<div class="card preview-card" id="previewCard" style="display:none">
+  <div class="preview-head">
+    <h2>Предпросмотр перевода</h2>
+    <div class="preview-stats" id="previewStats"></div>
+  </div>
+  <p class="preview-hint">
+    Кликните по переводу, чтобы отредактировать. Красным — проблемы CPS, жёлтым — дубликаты, розовым — непереведённое.
+  </p>
+  <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap">
+    <button type="button" id="undoBtn" class="qc-btn" disabled>↶ Отменить</button>
+    <button type="button" id="redoBtn" class="qc-btn" disabled>↷ Повторить</button>
+    <button type="button" id="qcHtmlBtn" class="qc-btn">📊 QC в браузере</button>
+    <button type="button" id="downloadOriginalBtn" class="qc-btn" style="display:none">📥 Скачать исходник</button>
+  </div>
+  <div class="preview-table-wrap">
+    <table class="preview-table">
+      <thead><tr><th>#</th><th>Тайм-код</th><th>Оригинал</th><th>Перевод</th></tr></thead>
+      <tbody id="previewBody"></tbody>
+    </table>
+  </div>
+  <div class="preview-actions">
+    <button type="button" id="downloadAsIs" class="btn-secondary">Скачать как есть</button>
+    <button type="button" id="downloadWithEdits" class="btn-primary">Скачать с правками</button>
+  </div>
+  <div style="margin-top:12px;display:flex;gap:10px;align-items:center;font-size:13px;flex-wrap:wrap">
+    <label for="timeShift" style="font-weight:500">Сдвиг таймингов:</label>
+    <input type="number" id="timeShift" value="0" step="100" min="-60000" max="60000" style="width:120px;padding:8px 10px;font-size:13px">
+    <span style="color:var(--muted)">мс (отрицательное — раньше)</span>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const MAX_FILES = {{ max_files }};
+  const MAX_SIZE = 5 * 1024 * 1024;
+  const ALLOWED = /\.(srt|ass|ssa|vtt|sub|lrc)$/i;
+  const HISTORY_KEY = 'subtitle_task_history_v1';
+
+  const $ = id => document.getElementById(id);
+  const drop = $('drop'), fileInput = $('file'), fileList = $('fileList');
+  const form = $('form'), btn = $('btn'), status = $('status');
+  const progressWrap = $('progressWrap'), progressFill = $('progressFill'), progressText = $('progressText');
+  const payBtn = $('payBtn'), cancelBtn = $('cancelBtn');
+  const previewCard = $('previewCard'), previewBody = $('previewBody'), previewStats = $('previewStats');
+  const downloadAsIs = $('downloadAsIs'), downloadWithEdits = $('downloadWithEdits');
+  const undoBtn = $('undoBtn'), redoBtn = $('redoBtn');
+  const qcHtmlBtn = $('qcHtmlBtn'), downloadOriginalBtn = $('downloadOriginalBtn');
+
+  let selected = [], currentTaskId = null, currentPreview = null;
+  let edits = {};
+  let editHistory = [], redoStack = [];
+
+  document.querySelectorAll('.engine-option').forEach(opt => {
+    if (opt.classList.contains('disabled')) return;
+    opt.addEventListener('click', () => {
+      document.querySelectorAll('.engine-option').forEach(o => o.classList.remove('selected'));
+      opt.classList.add('selected');
+      opt.querySelector('input').checked = true;
+    });
+  });
+
+  function renderList() {
+    fileList.style.display = selected.length ? 'block' : 'none';
+    fileList.innerHTML = selected.map((f, i) =>
+      `<div class="file-item"><span>${f.name} (${(f.size/1024).toFixed(1)} КБ)</span><span class="remove" data-i="${i}">✕</span></div>`
+    ).join('');
+    fileList.querySelectorAll('.remove').forEach(el => {
+      el.onclick = () => { selected.splice(+el.dataset.i, 1); renderList(); };
+    });
+  }
+
+  function addFiles(files) {
+    for (const f of files) {
+      if (selected.length >= MAX_FILES) { setStatus(`Максимум ${MAX_FILES}`, 'error'); break; }
+      if (!ALLOWED.test(f.name)) { setStatus(`${f.name}: неверный формат`, 'error'); continue; }
+      if (f.size > MAX_SIZE) { setStatus(`${f.name}: ${(f.size/1024/1024).toFixed(1)} МБ > 5 МБ`, 'error'); continue; }
+      selected.push(f);
+    }
+    renderList();
+  }
+
+  fileInput.addEventListener('change', () => addFiles(fileInput.files));
+  ['dragover','dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => {
+    e.preventDefault(); drop.classList.toggle('dragover', ev === 'dragover');
+  }));
+  drop.addEventListener('drop', e => addFiles(e.dataTransfer.files));
+
+  function setStatus(text, type) {
+    status.textContent = text || '';
+    status.className = 'status' + (type ? ' ' + type : '');
+  }
+  function setProgress(pct, text) {
+    progressFill.style.width = Math.min(100, Math.max(0, pct)) + '%';
+    if (text) progressText.textContent = text;
+  }
+  function setIndeterminate(on) {
+    progressFill.classList.toggle('indeterminate', on);
+  }
+
+  async function downloadBlob(url, opts, forcedName) {
+    const res = await fetch(url, opts);
+    if (!res.ok) {
+      const e = await res.json().catch(() => ({}));
+      const msg = typeof e.detail === 'object' ? e.detail.message : (e.detail || 'Не удалось скачать');
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const cd = res.headers.get('Content-Disposition') || '';
+    let filename = forcedName || 'translated';
+    const starMatch = cd.match(/filename\*=UTF-8''([^;]+)/);
+    if (starMatch) filename = decodeURIComponent(starMatch[1]);
+    else { const m = cd.match(/filename="([^"]+)"/); if (m) filename = m[1]; }
+    const objectUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objectUrl; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(objectUrl);
+  }
+
+  // Skeleton при загрузке
+  function renderSkeleton() {
+    previewCard.style.display = 'block';
+    const skel = [];
+    for (let i = 0; i < 6; i++) {
+      skel.push(`<div class="skeleton-row">
+        <div class="skeleton-line" style="width:30px"></div>
+        <div class="skeleton-line" style="width:140px"></div>
+        <div class="skeleton-line" style="flex:1"></div>
+        <div class="skeleton-line" style="flex:1"></div>
+      </div>`);
+    }
+    previewBody.innerHTML = `<tr><td colspan="4" style="padding:16px">${skel.join('')}</td></tr>`;
+    previewStats.innerHTML = `<div class="skeleton-line" style="width:200px;display:inline-block"></div>`;
+  }
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!selected.length) { setStatus('Выберите файлы', 'error'); return; }
+    previewBody.innerHTML = '';
+    edits = {}; editHistory = []; redoStack = [];
+    updateUndoRedoBtns();
+    btn.disabled = true;
+    cancelBtn.style.display = 'inline-block';
+    setStatus('');
+    progressWrap.style.display = 'block';
+    setProgress(0, 'Загрузка…');
+    setIndeterminate(false);
+
+    try {
+      const engine = document.querySelector('input[name="engine"]:checked')?.value || 'yandexgpt';
+      const glossaryText = $('glossaryInput').value.trim();
+      const glossaryObj = {};
+      if (glossaryText) {
+        glossaryText.split('\n').forEach(line => {
+          const parts = line.split(/→|->|:/).map(s => s.trim());
+          if (parts.length >= 2 && parts[0] && parts[1]) glossaryObj[parts[0]] = parts[1];
+        });
+      }
+
+      const fd = new FormData();
+      selected.forEach(f => fd.append('files', f));
+      fd.append('target_lang', $('lang').value);
+      fd.append('output_format', $('outputFormat').value);
+      fd.append('bilingual', $('bilingual').checked ? '1' : '0');
+      fd.append('engine', engine);
+      fd.append('glossary_json', JSON.stringify(glossaryObj));
+
+      const res = await fetch('/start', { method: 'POST', body: fd, credentials: 'same-origin' });
+      if (!res.ok) {
+        const e = await res.json().catch(() => ({}));
+        const detail = e.detail;
+        if (typeof detail === 'object' && detail?.action === 'pay') {
+          throw new Error(detail.message + ' Нажмите «Оформить подписку» вверху страницы.');
+        }
+        throw new Error(typeof detail === 'object' ? (detail?.message || 'Ошибка') : (detail || 'Ошибка'));
+      }
+      const { task_id } = await res.json();
+      currentTaskId = task_id;
+      renderSkeleton();
+
+      const es = new EventSource(`/progress/${task_id}`);
+      es.onmessage = async (ev) => {
+        let d; try { d = JSON.parse(ev.data); } catch { return; }
+        if (d.status === 'glossary') {
+          setIndeterminate(true);
+          setProgress(0, d.message || 'Строим глоссарий…');
+        } else if (d.status === 'translating' || d.status === 'preparing') {
+          setIndeterminate(false);
+          const pct = d.total ? (d.progress / d.total) * 100 : 0;
+          const fileLabel = d.current_file ? ` (${d.current_file})` : '';
+          const eta = d.eta ? ` · ≈${d.eta}` : '';
+          setProgress(pct, d.total ? `${d.message || 'Переводим'}: ${d.progress}/${d.total}${fileLabel}${eta}` : (d.message || 'Переводим…'));
+        } else if (d.status === 'done') {
+          es.close();
+          setProgress(100, 'Готово!');
+          setIndeterminate(false);
+          cancelBtn.style.display = 'none';
+          await loadPreview(task_id);
+          saveTaskToHistory(task_id, selected.map(f => f.name).join(', '));
+          btn.disabled = false;
+        } else if (d.status === 'error') {
+          es.close();
+          setStatus(d.error || d.message || 'Ошибка', 'error');
+          setIndeterminate(false);
+          cancelBtn.style.display = 'none';
+          btn.disabled = false;
+        }
+      };
+      es.onerror = () => { es.close(); setStatus('Соединение потеряно', 'error'); cancelBtn.style.display = 'none'; btn.disabled = false; };
+    } catch (err) {
+      setStatus('Ошибка: ' + err.message, 'error');
+      cancelBtn.style.display = 'none';
+      btn.disabled = false;
+    }
+  });
+
+  cancelBtn.addEventListener('click', async () => {
+    if (!currentTaskId) return;
+    try {
+      await fetch(`/cancel/${currentTaskId}`, { method: 'POST', credentials: 'same-origin' });
+      setStatus('Отправлено на отмену…', '');
+    } catch (e) { setStatus('Не удалось отменить', 'error'); }
+  });
+
+  function saveTaskToHistory(taskId, filename) {
+    try {
+      let hist = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+      hist = hist.filter(h => h.id !== taskId);
+      hist.unshift({ id: taskId, filename, date: Date.now() });
+      hist = hist.slice(0, 10);
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(hist));
+      renderHistory();
+    } catch {}
+  }
+
+  function renderHistory() {
+    try {
+      const hist = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+      if (!hist.length) { $('historyCard').style.display = 'none'; return; }
+      $('historyCard').style.display = 'block';
+      $('historyList').innerHTML = hist.map(h => {
+        const d = new Date(h.date);
+        const dt = d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+        return `<div style="padding:8px 0;border-bottom:1px solid var(--border)"><a href="/preview/${h.id}" style="color:var(--accent);text-decoration:none;font-weight:500" onclick="return openHistory(event, '${h.id}')">${h.filename}</a> <span style="color:var(--muted);font-size:11px;margin-left:6px">${dt}</span></div>`;
+      }).join('');
+    } catch {}
+  }
+
+  window.openHistory = async (ev, taskId) => {
+    ev.preventDefault();
+    try {
+      const res = await fetch(`/preview/${taskId}`);
+      if (!res.ok) throw new Error('Задача истекла');
+      const data = await res.json();
+      currentTaskId = taskId;
+      previewCard.style.display = 'block';
+      renderPreview(data);
+      window.scrollTo({ top: previewCard.offsetTop - 20, behavior: 'smooth' });
+    } catch (e) { alert('Не удалось: ' + e.message); }
+    return false;
+  };
+  renderHistory();
+
+  async function loadPreview(taskId) {
+    try {
+      const res = await fetch(`/preview/${taskId}`);
+      if (!res.ok) throw new Error('Превью недоступно');
+      const data = await res.json();
+      currentPreview = data;
+      renderPreview(data);
+      setStatus('Перевод готов. Проверьте и отредактируйте.', 'success');
+    } catch (err) { setStatus('Превью: ' + err.message, 'error'); }
+  }
+
+  function escapeHtml(s) {
+    return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  function pushEdit(idx, oldVal, newVal) {
+    editHistory.push({ idx, oldVal, newVal });
+    if (editHistory.length > 50) editHistory.shift();
+    redoStack = [];
+    updateUndoRedoBtns();
+  }
+  function updateUndoRedoBtns() {
+    undoBtn.disabled = editHistory.length === 0;
+    redoBtn.disabled = redoStack.length === 0;
+  }
+  undoBtn.addEventListener('click', () => {
+    if (!editHistory.length) return;
+    const e = editHistory.pop();
+    redoStack.push(e);
+    applyEditToTextarea(e.idx, e.oldVal);
+    updateEditsFrom(e.idx, e.oldVal);
+    updateUndoRedoBtns();
+  });
+  redoBtn.addEventListener('click', () => {
+    if (!redoStack.length) return;
+    const e = redoStack.pop();
+    editHistory.push(e);
+    applyEditToTextarea(e.idx, e.newVal);
+    updateEditsFrom(e.idx, e.newVal);
+    updateUndoRedoBtns();
+  });
+  function applyEditToTextarea(idx, val) {
+    const el = previewBody.querySelector(`.edit-area[data-idx="${idx}"]`);
+    if (el) el.value = val;
+  }
+  function updateEditsFrom(idx, val) {
+    const orig = currentPreview?.rows.find(x => x.index === +idx);
+    if (orig && val !== orig.translated) edits[idx] = val;
+    else delete edits[idx];
+  }
+
+  function renderPreview(data) {
+    previewCard.style.display = 'block';
+    const s = data.stats;
+    const cps = s.cps || {};
+    const preserved = [];
+    if (s.tags_before > 0) {
+      preserved.push(s.styles_preserved
+        ? `<span class="ok">🎨 Стили ASS: ${s.tags_before} → ${s.tags_after} ✓</span>`
+        : `<span class="warn">🎨 Стили ASS: ${s.tags_before} → ${s.tags_after} ⚠</span>`);
+    }
+    if (s.lrc_precision) preserved.push(`<span class="ok">⏱️ LRC: миллисекунды сохранены</span>`);
+    if (cps.retimed > 0) preserved.push(`<span class="ok">⏱️ Retimed: ${cps.retimed}</span>`);
+    if (cps.glossary_applied > 0) preserved.push(`<span class="ok">📖 Глоссарий: ${cps.glossary_applied}</span>`);
+
+    previewStats.innerHTML =
+      `Строк: <strong>${s.total}</strong> · ` +
+      (s.warnings ? `<span class="warn">Предупр.: <strong>${s.warnings}</strong></span>` : '<span class="ok">Без предупреждений</span>') +
+      (s.bilingual ? ' · <span class="badge">Двуязычный</span>' : '') +
+      (preserved.length ? '<br>' + preserved.join(' · ') : '');
+
+    downloadOriginalBtn.style.display = data.has_original ? 'inline-block' : 'none';
+    downloadWithEdits.style.display = data.editable ? '' : 'none';
+
+    const editable = data.editable !== false;
+    previewBody.innerHTML = data.rows.map(r => {
+      let rowClass = '';
+      if (r.cps_flag === 'fast') rowClass = 'row-cps-fast';
+      else if (r.is_consecutive_dup) rowClass = 'row-duplicate';
+      else if (r.is_literal_dup) rowClass = 'row-untranslated';
+      else if (r.is_translation_dup) rowClass = 'row-duplicate';
+      else if (r.cps_flag === 'slow') rowClass = 'row-cps-slow';
+
+      let flags = '';
+      if (r.retimed) flags += `<span class="flag-badge cps-fast">⚡ ${r.cps_before}→${r.cps_after}</span>`;
+      else if (r.cps_flag === 'fast') flags += `<span class="flag-badge cps-fast">⚡ CPS ${r.cps}</span>`;
+      else if (r.cps_flag === 'slow') flags += `<span class="flag-badge cps-slow">🐢 CPS ${r.cps}</span>`;
+      if (r.glossary_applied) flags += `<span class="flag-badge" style="background:#d1fae5;color:#065f46">📖</span>`;
+      if (r.is_literal_dup) flags += `<span class="flag-badge flag-untr">не переведено</span>`;
+      else if (r.is_consecutive_dup) flags += `<span class="flag-badge flag-dup">дубль подряд</span>`;
+      else if (r.is_translation_dup) flags += `<span class="flag-badge flag-dup">дубль</span>`;
+
+      const warnText = r.warnings && r.warnings.length
+        ? `<div class="row-warn-text">${escapeHtml(r.warnings.join('; '))}</div>` : '';
+
+      return `<tr class="${rowClass}" data-row-idx="${r.index}">
+        <td class="cell-index">${r.index + 1}</td>
+        <td class="cell-time">${escapeHtml(r.time)}</td>
+        <td class="cell-original">${escapeHtml(r.original).replace(/\n/g,'<br>')}</td>
+        <td class="cell-translated">
+          <textarea class="edit-area" data-idx="${r.index}" rows="2" ${editable ? '' : 'readonly'}>${escapeHtml(r.translated)}</textarea>
+          ${flags}${warnText}
+        </td></tr>`;
+    }).join('');
+
+    if (editable) {
+      previewBody.querySelectorAll('.edit-area').forEach(el => {
+        let prevVal = el.value;
+        el.addEventListener('focus', () => { prevVal = el.value; });
+        el.addEventListener('input', () => {
+          const idx = el.dataset.idx;
+          const orig = data.rows.find(x => x.index === +idx);
+          if (orig && el.value !== orig.translated) edits[idx] = el.value;
+          else delete edits[idx];
+        });
+        el.addEventListener('blur', () => {
+          if (prevVal !== el.value) { pushEdit(el.dataset.idx, prevVal, el.value); prevVal = el.value; }
+        });
+      });
+    }
+  }
+
+  downloadAsIs.addEventListener('click', async () => {
+    if (!currentTaskId) return;
+    try { await downloadBlob(`/download/${currentTaskId}`); setStatus('Файл скачан.', 'success'); }
+    catch (err) { setStatus('Ошибка: ' + err.message, 'error'); }
+  });
+
+  downloadWithEdits.addEventListener('click', async () => {
+    if (!currentTaskId) return;
+    const timeShift = parseInt($('timeShift')?.value || '0', 10) || 0;
+    try {
+      await downloadBlob(`/download-with-edits/${currentTaskId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ edits, time_shift_ms: timeShift }),
+      });
+      setStatus(`Скачано${Object.keys(edits).length ? ` (правок: ${Object.keys(edits).length})` : ''}${timeShift ? ` (сдвиг ${timeShift}мс)` : ''}.`, 'success');
+    } catch (err) { setStatus('Ошибка: ' + err.message, 'error'); }
+  });
+
+  qcHtmlBtn.addEventListener('click', () => {
+    if (!currentTaskId) return;
+    window.open(`/qc-report/${currentTaskId}?fmt=html`, '_blank');
+  });
+
+  downloadOriginalBtn.addEventListener('click', async () => {
+    if (!currentTaskId) return;
+    try { await downloadBlob(`/download-original/${currentTaskId}`); setStatus('Исходник скачан.', 'success'); }
+    catch (err) { setStatus('Ошибка: ' + err.message, 'error'); }
+  });
+
+  if (payBtn) payBtn.addEventListener('click', async () => {
+    payBtn.disabled = true;
+    try {
+      const res = await fetch('/create-payment', { method: 'POST', credentials: 'same-origin' });
+      if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || 'Ошибка'); }
+      const d = await res.json();
+      window.location.href = d.confirmation_url;
+    } catch (err) { alert(err.message); payBtn.disabled = false; }
+  });
+
+  $('videoForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = $('videoFile').files[0];
+    if (!f) { $('videoStatus').textContent = 'Выберите файл'; return; }
+    const fd = new FormData();
+    fd.append('file', f);
+    fd.append('target_lang', $('videoLang').value);
+    fd.append('engine', document.querySelector('input[name="engine"]:checked')?.value || 'yandexgpt');
+    $('videoStatus').textContent = 'Загружаем и распознаём (может занять минуту)…';
+    try {
+      const res = await fetch('/start-video', { method: 'POST', body: fd, credentials: 'same-origin' });
+      if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail?.message || e.detail || 'Ошибка'); }
+      const { task_id, info } = await res.json();
+      currentTaskId = task_id;
+      $('videoStatus').textContent = info + ' — переводим…';
+      const es = new EventSource(`/progress/${task_id}`);
+      es.onmessage = async (ev) => {
+        let d; try { d = JSON.parse(ev.data); } catch { return; }
+        if (d.status === 'done') { es.close(); $('videoStatus').textContent = 'Готово!'; await loadPreview(task_id); }
+        else if (d.status === 'error') { es.close(); $('videoStatus').textContent = 'Ошибка: ' + (d.error || d.message); }
+        else if (d.status === 'glossary') { $('videoStatus').textContent = d.message || 'Строим глоссарий…'; }
+        else { $('videoStatus').textContent = `Переводим: ${d.progress}/${d.total}`; }
+      };
+    } catch (err) { $('videoStatus').textContent = 'Ошибка: ' + err.message; }
+  });
+</script>
+{% endblock %}
