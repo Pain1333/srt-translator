@@ -3,6 +3,130 @@
 
 {% block content %}
 
+<!-- ========================================== -->
+<!-- НОВЫЙ ЛОГОТИП И СЛОГАН                     -->
+<!-- ========================================== -->
+<style>
+  .hero-container {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 50px 20px;
+    position: relative;
+    max-width: 900px;
+    margin: 0 auto;
+  }
+
+  .hero-logo {
+    width: 110px;
+    height: 110px;
+    margin-bottom: 24px;
+    position: relative;
+    animation: floatLogo 4s ease-in-out infinite;
+  }
+
+  .hero-logo svg {
+    width: 100%;
+    height: 100%;
+    filter: drop-shadow(0 10px 20px rgba(59, 130, 246, 0.4));
+  }
+
+  .hero-logo::before {
+    content: "";
+    position: absolute;
+    top: -10px; left: -10px; right: -10px; bottom: -10px;
+    background: conic-gradient(from 0deg, transparent, #3b82f6, #8b5cf6, transparent);
+    border-radius: 50%;
+    z-index: -1;
+    animation: spinGlow 4s linear infinite;
+    opacity: 0.6;
+    filter: blur(12px);
+  }
+
+  .hero-text {
+    font-family: 'Inter', -apple-system, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    line-height: 1.1;
+  }
+
+  .text-line-1 {
+    font-size: clamp(32px, 8vw, 64px);
+    font-weight: 900;
+    text-transform: uppercase;
+    letter-spacing: -0.03em;
+    color: var(--text);
+  }
+
+  .text-line-2 {
+    font-size: clamp(20px, 5vw, 32px);
+    font-weight: 600;
+    color: var(--muted);
+    letter-spacing: -0.01em;
+  }
+
+  .text-line-3 {
+    font-size: clamp(28px, 7vw, 56px);
+    font-weight: 900;
+    text-transform: uppercase;
+    letter-spacing: -0.02em;
+    background: linear-gradient(90deg, #3b82f6, #8b5cf6, #ec4899, #3b82f6);
+    background-size: 300% auto;
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: textShimmer 4s linear infinite;
+    margin-top: 4px;
+    filter: drop-shadow(0 4px 12px rgba(139, 92, 246, 0.3));
+  }
+
+  @keyframes floatLogo {
+    0% { transform: translateY(0px); }
+    50% { transform: translateY(-10px); }
+    100% { transform: translateY(0px); }
+  }
+
+  @keyframes spinGlow {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+  }
+
+  @keyframes textShimmer {
+    0% { background-position: 0% center; }
+    100% { background-position: 300% center; }
+  }
+</style>
+
+<div class="hero-container">
+  <div class="hero-logo">
+    <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="logoGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#2563eb" />
+          <stop offset="100%" stop-color="#8b5cf6" />
+        </linearGradient>
+      </defs>
+      <rect width="100" height="100" rx="24" fill="url(#logoGrad)" />
+      <path d="M 25 40 L 75 40 M 25 55 L 60 55" stroke="white" stroke-width="6" stroke-linecap="round" />
+      <circle cx="72" cy="55" r="4" fill="white" />
+      <path d="M 76 24 L 78 30 L 84 32 L 78 34 L 76 40 L 74 34 L 68 32 L 74 30 Z" fill="#facc15" />
+    </svg>
+  </div>
+
+  <h1 class="hero-text">
+    <span class="text-line-1">Перевод</span>
+    <span class="text-line-2">ещё никогда не был таким</span>
+    <span class="text-line-3">чётким и понятным</span>
+  </h1>
+</div>
+
+<!-- ========================================== -->
+<!-- ПРЕИМУЩЕСТВА                               -->
+<!-- ========================================== -->
 <div class="benefits">
   <div class="benefit">
     <div class="benefit-icon">🎨</div>
@@ -34,11 +158,17 @@
   </div>
 </div>
 
+<!-- ========================================== -->
+<!-- ИСТОРИЯ ЗАДАЧ                              -->
+<!-- ========================================== -->
 <div id="historyCard" class="card" style="display:none">
   <h3 style="font-size:15px;margin-bottom:12px;font-weight:600">📁 Недавние задачи</h3>
   <div id="historyList" style="font-size:13px"></div>
 </div>
 
+<!-- ========================================== -->
+<!-- СЧЕТЧИК ПОПЫТОК И ОПЛАТА                   -->
+<!-- ========================================== -->
 {% if not unlimited %}
 <div class="trial-counter {% if trials_left == 1 %}low-trials{% endif %}">
   {% if trials_left > 0 %}
@@ -46,12 +176,18 @@
   {% else %}
     <strong>Бесплатные попытки исчерпаны.</strong>
     {% if payments_enabled %}
-      <br><button id="payBtn" type="button" class="pay-btn">Подписка на 30 дней — 299 ₽</button>
+      <div id="emailBlock" style="margin-top:12px; margin-bottom:10px;">
+        <input type="email" id="payEmail" placeholder="Введите Email (для чека и доступа)" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:14px; text-align:center;">
+      </div>
+      <button id="payBtn" type="button" class="pay-btn">Подписка на 30 дней — 299 ₽</button>
     {% endif %}
   {% endif %}
 </div>
 {% endif %}
 
+<!-- ========================================== -->
+<!-- ОСНОВНАЯ ФОРМА ЗАГРУЗКИ                    -->
+<!-- ========================================== -->
 <form class="card" id="form" enctype="multipart/form-data">
   <label class="drop" id="drop">
     <strong>Выберите файлы субтитров</strong>
@@ -122,6 +258,9 @@
   </div>
 </form>
 
+<!-- ========================================== -->
+<!-- ВИДЕО / АУДИО                              -->
+<!-- ========================================== -->
 <div class="card">
   <h3 style="font-size:15px;margin-bottom:8px;font-weight:600">🎬 Видео или аудио → субтитры</h3>
   <p style="font-size:12px;color:var(--muted);margin-bottom:14px">
@@ -139,6 +278,21 @@
   <div id="videoStatus" style="font-size:13px;color:var(--muted);margin-top:10px"></div>
 </div>
 
+<!-- ========================================== -->
+<!-- ИМИТАЦИЯ ПЛЕЕРА                            -->
+<!-- ========================================== -->
+<div class="card" id="playerPreviewCard" style="display:none; text-align:center;">
+  <h2 style="font-size:18px; margin-bottom:12px; text-align:left;">Имитация плеера</h2>
+  <div style="background:#000; width:100%; aspect-ratio:16/9; border-radius:12px; position:relative; overflow:hidden; display:flex; align-items:flex-end; justify-content:center; padding-bottom:20px;">
+    <span id="playerSubtitleText" style="color:#fff; font-size:24px; text-shadow:0 2px 4px #000; font-weight:500; text-align:center; max-width:90%; line-height:1.3;"></span>
+  </div>
+  <input type="range" id="playerSlider" min="0" max="100" value="0" style="width:100%; margin-top:15px; accent-color:var(--accent);">
+  <div style="font-size:12px; color:var(--muted); margin-top:5px;">Потяните ползунок, чтобы проверить, как влезает текст</div>
+</div>
+
+<!-- ========================================== -->
+<!-- ПРЕДПРОСМОТР РЕЗУЛЬТАТА                    -->
+<!-- ========================================== -->
 <div class="card preview-card" id="previewCard" style="display:none">
   <div class="preview-head">
     <h2>Предпросмотр перевода</h2>
@@ -187,20 +341,48 @@
   const downloadAsIs = $('downloadAsIs'), downloadWithEdits = $('downloadWithEdits');
   const undoBtn = $('undoBtn'), redoBtn = $('redoBtn');
   const qcHtmlBtn = $('qcHtmlBtn'), downloadOriginalBtn = $('downloadOriginalBtn');
+  const playerCard = $('playerPreviewCard'), playerText = $('playerSubtitleText'), playerSlider = $('playerSlider');
 
   let selected = [], currentTaskId = null, currentPreview = null;
   let edits = {};
   let editHistory = [], redoStack = [];
 
+  // === НАСТРОЙКИ ===
+  const setDefaults = () => {
+    const saved = JSON.parse(localStorage.getItem('subsSettings') || '{}');
+    if (saved.engine) {
+      const radio = document.querySelector(`input[name="engine"][value="${saved.engine}"]`);
+      if (radio) {
+        document.querySelectorAll('.engine-option').forEach(o => o.classList.remove('selected'));
+        radio.checked = true;
+        radio.closest('.engine-option').classList.add('selected');
+      }
+    }
+    if (saved.lang) $('lang').value = saved.lang;
+    if (saved.bilingual) $('bilingual').checked = true;
+  };
+  setDefaults();
+
+  const saveSettings = () => {
+    const engine = document.querySelector('input[name="engine"]:checked')?.value;
+    const lang = $('lang').value;
+    const bilingual = $('bilingual').checked;
+    localStorage.setItem('subsSettings', JSON.stringify({ engine, lang, bilingual }));
+  };
+  form.addEventListener('change', saveSettings);
+
+  // === ВЫБОР ДВИЖКА ===
   document.querySelectorAll('.engine-option').forEach(opt => {
     if (opt.classList.contains('disabled')) return;
     opt.addEventListener('click', () => {
       document.querySelectorAll('.engine-option').forEach(o => o.classList.remove('selected'));
       opt.classList.add('selected');
       opt.querySelector('input').checked = true;
+      saveSettings();
     });
   });
 
+  // === ФАЙЛЫ ===
   function renderList() {
     fileList.style.display = selected.length ? 'block' : 'none';
     fileList.innerHTML = selected.map((f, i) =>
@@ -259,9 +441,9 @@
     URL.revokeObjectURL(objectUrl);
   }
 
-  // Skeleton при загрузке
   function renderSkeleton() {
     previewCard.style.display = 'block';
+    playerCard.style.display = 'none';
     const skel = [];
     for (let i = 0; i < 6; i++) {
       skel.push(`<div class="skeleton-row">
@@ -275,6 +457,7 @@
     previewStats.innerHTML = `<div class="skeleton-line" style="width:200px;display:inline-block"></div>`;
   }
 
+  // === ОТПРАВКА ФОРМЫ ===
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!selected.length) { setStatus('Выберите файлы', 'error'); return; }
@@ -312,17 +495,23 @@
         const e = await res.json().catch(() => ({}));
         const detail = e.detail;
         if (typeof detail === 'object' && detail?.action === 'pay') {
-          throw new Error(detail.message + ' Нажмите «Оформить подписку» вверху страницы.');
+          const note = detail.note ? ` ${detail.note}` : '';
+          throw new Error(detail.message + note + ' Нажмите «Оформить подписку» вверху страницы.');
         }
         throw new Error(typeof detail === 'object' ? (detail?.message || 'Ошибка') : (detail || 'Ошибка'));
       }
-      const { task_id } = await res.json();
+      const data = await res.json();
+      const { task_id, status, message, files_count, total_size_mb } = data;
       currentTaskId = task_id;
+      const fileInfo = files_count ? ` · ${files_count} файл(ов), ${total_size_mb} МБ` : '';
+      setProgress(0, `${message || 'Разбираем'}${fileInfo}`);
       renderSkeleton();
 
       const es = new EventSource(`/progress/${task_id}`);
       es.onmessage = async (ev) => {
         let d; try { d = JSON.parse(ev.data); } catch { return; }
+        if (d.type && d.type !== "update") return;
+        
         if (d.status === 'glossary') {
           setIndeterminate(true);
           setProgress(0, d.message || 'Строим глоссарий…');
@@ -331,7 +520,8 @@
           const pct = d.total ? (d.progress / d.total) * 100 : 0;
           const fileLabel = d.current_file ? ` (${d.current_file})` : '';
           const eta = d.eta ? ` · ≈${d.eta}` : '';
-          setProgress(pct, d.total ? `${d.message || 'Переводим'}: ${d.progress}/${d.total}${fileLabel}${eta}` : (d.message || 'Переводим…'));
+          const label = d.message || `Переводим: ${d.progress}/${d.total}`;
+          setProgress(pct, `${label}${fileLabel}${eta}`);
         } else if (d.status === 'done') {
           es.close();
           setProgress(100, 'Готово!');
@@ -364,6 +554,7 @@
     } catch (e) { setStatus('Не удалось отменить', 'error'); }
   });
 
+  // === ИСТОРИЯ ===
   function saveTaskToHistory(taskId, filename) {
     try {
       let hist = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
@@ -395,7 +586,6 @@
       if (!res.ok) throw new Error('Задача истекла');
       const data = await res.json();
       currentTaskId = taskId;
-      previewCard.style.display = 'block';
       renderPreview(data);
       window.scrollTo({ top: previewCard.offsetTop - 20, behavior: 'smooth' });
     } catch (e) { alert('Не удалось: ' + e.message); }
@@ -403,6 +593,7 @@
   };
   renderHistory();
 
+  // === ПРЕДПРОСМОТР ===
   async function loadPreview(taskId) {
     try {
       const res = await fetch(`/preview/${taskId}`);
@@ -456,6 +647,21 @@
 
   function renderPreview(data) {
     previewCard.style.display = 'block';
+    playerCard.style.display = 'block';
+    
+    // Настройка плеера
+    playerSlider.max = data.rows.length - 1;
+    playerSlider.value = 0;
+    const updatePlayerText = (idx) => {
+      const row = data.rows[idx];
+      if (row) {
+        playerText.textContent = row.translated;
+        playerText.style.color = row.too_long ? '#ef4444' : '#ffffff';
+      }
+    };
+    playerSlider.oninput = (e) => updatePlayerText(parseInt(e.target.value));
+    updatePlayerText(0);
+
     const s = data.stats;
     const cps = s.cps || {};
     const preserved = [];
@@ -525,6 +731,7 @@
     }
   }
 
+  // === КНОПКИ СКАЧИВАНИЯ ===
   downloadAsIs.addEventListener('click', async () => {
     if (!currentTaskId) return;
     try { await downloadBlob(`/download/${currentTaskId}`); setStatus('Файл скачан.', 'success'); }
@@ -555,16 +762,25 @@
     catch (err) { setStatus('Ошибка: ' + err.message, 'error'); }
   });
 
+  // === ОПЛАТА ===
   if (payBtn) payBtn.addEventListener('click', async () => {
+    const email = $('payEmail')?.value.trim();
+    if (!email) {
+      alert('Пожалуйста, введите ваш Email для чека и восстановления доступа.');
+      return;
+    }
     payBtn.disabled = true;
     try {
-      const res = await fetch('/create-payment', { method: 'POST', credentials: 'same-origin' });
-      if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || 'Ошибка'); }
+      const fd = new FormData();
+      fd.append('email', email);
+      const res = await fetch('/create-payment', { method: 'POST', body: fd, credentials: 'same-origin' });
+      if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail?.message || e.detail || 'Ошибка'); }
       const d = await res.json();
       window.location.href = d.confirmation_url;
     } catch (err) { alert(err.message); payBtn.disabled = false; }
   });
 
+  // === ВИДЕО ===
   $('videoForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = $('videoFile').files[0];
@@ -574,12 +790,14 @@
     fd.append('target_lang', $('videoLang').value);
     fd.append('engine', document.querySelector('input[name="engine"]:checked')?.value || 'yandexgpt');
     $('videoStatus').textContent = 'Загружаем и распознаём (может занять минуту)…';
+    
     try {
       const res = await fetch('/start-video', { method: 'POST', body: fd, credentials: 'same-origin' });
       if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail?.message || e.detail || 'Ошибка'); }
       const { task_id, info } = await res.json();
       currentTaskId = task_id;
       $('videoStatus').textContent = info + ' — переводим…';
+      
       const es = new EventSource(`/progress/${task_id}`);
       es.onmessage = async (ev) => {
         let d; try { d = JSON.parse(ev.data); } catch { return; }
