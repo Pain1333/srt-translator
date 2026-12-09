@@ -3,102 +3,52 @@
 
 {% block content %}
 
+<!-- 1. КНОПКА ТЁМНОЙ ТЕМЫ (в правом верхнем углу) -->
+<div style="position:absolute; top:20px; right:20px; z-index:100;">
+  <button id="themeToggle" style="background:var(--card); border:1px solid var(--border); color:var(--text); border-radius:50%; width:44px; height:44px; font-size:22px; cursor:pointer; box-shadow:var(--shadow-sm); display:flex; align-items:center; justify-content:center; transition:transform 0.2s;">
+    🌙
+  </button>
+</div>
+
 <!-- ========================================== -->
 <!-- НОВЫЙ ЛОГОТИП И СЛОГАН                     -->
 <!-- ========================================== -->
 <style>
   .hero-container {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    text-align: center;
-    padding: 50px 20px;
-    position: relative;
-    max-width: 900px;
-    margin: 0 auto;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; padding: 50px 20px; position: relative; max-width: 900px; margin: 0 auto;
   }
-
   .hero-logo {
-    width: 110px;
-    height: 110px;
-    margin-bottom: 24px;
-    position: relative;
+    width: 110px; height: 110px; margin-bottom: 24px; position: relative;
     animation: floatLogo 4s ease-in-out infinite;
   }
-
-  .hero-logo svg {
-    width: 100%;
-    height: 100%;
-    filter: drop-shadow(0 10px 20px rgba(59, 130, 246, 0.4));
-  }
-
+  .hero-logo svg { width: 100%; height: 100%; filter: drop-shadow(0 10px 20px rgba(59, 130, 246, 0.4)); }
   .hero-logo::before {
-    content: "";
-    position: absolute;
-    top: -10px; left: -10px; right: -10px; bottom: -10px;
+    content: ""; position: absolute; top: -10px; left: -10px; right: -10px; bottom: -10px;
     background: conic-gradient(from 0deg, transparent, #3b82f6, #8b5cf6, transparent);
-    border-radius: 50%;
-    z-index: -1;
-    animation: spinGlow 4s linear infinite;
-    opacity: 0.6;
-    filter: blur(12px);
+    border-radius: 50%; z-index: -1; animation: spinGlow 4s linear infinite;
+    opacity: 0.6; filter: blur(12px);
   }
-
   .hero-text {
-    font-family: 'Inter', -apple-system, sans-serif;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 8px;
-    margin: 0;
-    line-height: 1.1;
+    font-family: 'Inter', -apple-system, sans-serif; display: flex; flex-direction: column;
+    align-items: center; gap: 8px; margin: 0; line-height: 1.1;
   }
-
   .text-line-1 {
-    font-size: clamp(32px, 8vw, 64px);
-    font-weight: 900;
-    text-transform: uppercase;
-    letter-spacing: -0.03em;
-    color: var(--text);
+    font-size: clamp(32px, 8vw, 64px); font-weight: 900; text-transform: uppercase;
+    letter-spacing: -0.03em; color: var(--text);
   }
-
   .text-line-2 {
-    font-size: clamp(20px, 5vw, 32px);
-    font-weight: 600;
-    color: var(--muted);
-    letter-spacing: -0.01em;
+    font-size: clamp(20px, 5vw, 32px); font-weight: 600; color: var(--muted); letter-spacing: -0.01em;
   }
-
   .text-line-3 {
-    font-size: clamp(28px, 7vw, 56px);
-    font-weight: 900;
-    text-transform: uppercase;
-    letter-spacing: -0.02em;
-    background: linear-gradient(90deg, #3b82f6, #8b5cf6, #ec4899, #3b82f6);
-    background-size: 300% auto;
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    animation: textShimmer 4s linear infinite;
-    margin-top: 4px;
-    filter: drop-shadow(0 4px 12px rgba(139, 92, 246, 0.3));
+    font-size: clamp(28px, 7vw, 56px); font-weight: 900; text-transform: uppercase;
+    letter-spacing: -0.02em; background: linear-gradient(90deg, #3b82f6, #8b5cf6, #ec4899, #3b82f6);
+    background-size: 300% auto; -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    animation: textShimmer 4s linear infinite; margin-top: 4px; filter: drop-shadow(0 4px 12px rgba(139, 92, 246, 0.3));
   }
-
-  @keyframes floatLogo {
-    0% { transform: translateY(0px); }
-    50% { transform: translateY(-10px); }
-    100% { transform: translateY(0px); }
-  }
-
-  @keyframes spinGlow {
-    0% { transform: rotate(0deg); }
-    100% { transform: rotate(360deg); }
-  }
-
-  @keyframes textShimmer {
-    0% { background-position: 0% center; }
-    100% { background-position: 300% center; }
-  }
+  @keyframes floatLogo { 0% { transform: translateY(0px); } 50% { transform: translateY(-10px); } 100% { transform: translateY(0px); } }
+  @keyframes spinGlow { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+  @keyframes textShimmer { 0% { background-position: 0% center; } 100% { background-position: 300% center; } }
 </style>
 
 <div class="hero-container">
@@ -106,8 +56,7 @@
     <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
       <defs>
         <linearGradient id="logoGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stop-color="#2563eb" />
-          <stop offset="100%" stop-color="#8b5cf6" />
+          <stop offset="0%" stop-color="#2563eb" /><stop offset="100%" stop-color="#8b5cf6" />
         </linearGradient>
       </defs>
       <rect width="100" height="100" rx="24" fill="url(#logoGrad)" />
@@ -116,7 +65,6 @@
       <path d="M 76 24 L 78 30 L 84 32 L 78 34 L 76 40 L 74 34 L 68 32 L 74 30 Z" fill="#facc15" />
     </svg>
   </div>
-
   <h1 class="hero-text">
     <span class="text-line-1">Перевод</span>
     <span class="text-line-2">ещё никогда не был таким</span>
@@ -128,34 +76,10 @@
 <!-- ПРЕИМУЩЕСТВА                               -->
 <!-- ========================================== -->
 <div class="benefits">
-  <div class="benefit">
-    <div class="benefit-icon">🎨</div>
-    <div class="benefit-body">
-      <h3>Стили ASS/SSA сохраняются</h3>
-      <p>Теги защищены от перевода и проверяются после него.</p>
-    </div>
-  </div>
-  <div class="benefit">
-    <div class="benefit-icon">⏱️</div>
-    <div class="benefit-body">
-      <h3>Retiming CPS</h3>
-      <p>Если перевод длинный — автоматически удлиняем тайминг.</p>
-    </div>
-  </div>
-  <div class="benefit">
-    <div class="benefit-icon">📏</div>
-    <div class="benefit-body">
-      <h3>Проверка длины</h3>
-      <p>Строки >42 символов подсвечиваются (Netflix).</p>
-    </div>
-  </div>
-  <div class="benefit">
-    <div class="benefit-icon">🎬</div>
-    <div class="benefit-body">
-      <h3>Видео и аудио</h3>
-      <p>MP4, MOV, MP3 → Whisper → SRT → перевод.</p>
-    </div>
-  </div>
+  <div class="benefit"><div class="benefit-icon">🎨</div><div class="benefit-body"><h3>Стили ASS/SSA сохраняются</h3><p>Теги защищены от перевода и проверяются после него.</p></div></div>
+  <div class="benefit"><div class="benefit-icon">⏱️</div><div class="benefit-body"><h3>Retiming CPS</h3><p>Если перевод длинный — автоматически удлиняем тайминг.</p></div></div>
+  <div class="benefit"><div class="benefit-icon">📏</div><div class="benefit-body"><h3>Проверка длины</h3><p>Строки >42 символов подсвечиваются (Netflix).</p></div></div>
+  <div class="benefit"><div class="benefit-icon">🎬</div><div class="benefit-body"><h3>Видео и аудио</h3><p>MP4, MOV, MP3 → Whisper → SRT → перевод.</p></div></div>
 </div>
 
 <!-- ========================================== -->
@@ -167,7 +91,7 @@
 </div>
 
 <!-- ========================================== -->
-<!-- СЧЕТЧИК ПОПЫТОК И ОПЛАТА                   -->
+<!-- СЧЕТЧИК ПОПЫТОК И ОПЛАТА (С EMAIL)         -->
 <!-- ========================================== -->
 {% if not unlimited %}
 <div class="trial-counter {% if trials_left == 1 %}low-trials{% endif %}">
@@ -176,6 +100,7 @@
   {% else %}
     <strong>Бесплатные попытки исчерпаны.</strong>
     {% if payments_enabled %}
+      <!-- 5. ПОЛЕ EMAIL ПРИ ОПЛАТЕ -->
       <div id="emailBlock" style="margin-top:12px; margin-bottom:10px;">
         <input type="email" id="payEmail" placeholder="Введите Email (для чека и доступа)" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:14px; text-align:center;">
       </div>
@@ -263,9 +188,7 @@
 <!-- ========================================== -->
 <div class="card">
   <h3 style="font-size:15px;margin-bottom:8px;font-weight:600">🎬 Видео или аудио → субтитры</h3>
-  <p style="font-size:12px;color:var(--muted);margin-bottom:14px">
-    Загрузите MP4, MOV, MKV, MP3 или WAV — распознаем речь через Whisper и переведём.
-  </p>
+  <p style="font-size:12px;color:var(--muted);margin-bottom:14px">Загрузите MP4, MOV, MKV, MP3 или WAV — распознаем речь через Whisper и переведём.</p>
   <form id="videoForm" enctype="multipart/form-data">
     <input type="file" id="videoFile" name="file" accept=".mp4,.mov,.mkv,.avi,.webm,.mp3,.wav,.m4a,.aac,.ogg,.flac" style="width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:var(--radius-sm);font-family:inherit">
     <select name="videoLang" id="videoLang" style="margin-bottom:10px">
@@ -279,7 +202,7 @@
 </div>
 
 <!-- ========================================== -->
-<!-- ИМИТАЦИЯ ПЛЕЕРА                            -->
+<!-- 4. ИМИТАЦИЯ ПЛЕЕРА                         -->
 <!-- ========================================== -->
 <div class="card" id="playerPreviewCard" style="display:none; text-align:center;">
   <h2 style="font-size:18px; margin-bottom:12px; text-align:left;">Имитация плеера</h2>
@@ -298,9 +221,7 @@
     <h2>Предпросмотр перевода</h2>
     <div class="preview-stats" id="previewStats"></div>
   </div>
-  <p class="preview-hint">
-    Кликните по переводу, чтобы отредактировать. Красным — проблемы CPS, жёлтым — дубликаты, розовым — непереведённое.
-  </p>
+  <p class="preview-hint">Кликните по переводу, чтобы отредактировать. Красным — проблемы CPS, жёлтым — дубликаты, розовым — непереведённое.</p>
   <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap">
     <button type="button" id="undoBtn" class="qc-btn" disabled>↶ Отменить</button>
     <button type="button" id="redoBtn" class="qc-btn" disabled>↷ Повторить</button>
@@ -347,7 +268,41 @@
   let edits = {};
   let editHistory = [], redoStack = [];
 
-  // === НАСТРОЙКИ ===
+  // ==========================================
+  // 1. ТЁМНАЯ ТЕМА
+  // ==========================================
+  const themeToggle = $('themeToggle');
+  const applyTheme = (theme) => {
+    if (theme === 'dark') {
+      document.documentElement.setAttribute('data-theme', 'dark');
+      themeToggle.textContent = '☀️';
+    } else {
+      document.documentElement.removeAttribute('data-theme');
+      themeToggle.textContent = '🌙';
+    }
+  };
+  
+  // Инициализация темы
+  const savedTheme = localStorage.getItem('theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  applyTheme(savedTheme);
+
+  themeToggle.addEventListener('click', () => {
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    const newTheme = isDark ? 'light' : 'dark';
+    localStorage.setItem('theme', newTheme);
+    applyTheme(newTheme);
+  });
+
+  // ==========================================
+  // 3. PWA (Установка на телефон)
+  // ==========================================
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/static/sw.js').catch(err => console.log('SW error:', err));
+  }
+
+  // ==========================================
+  // 2. СОХРАНЕНИЕ НАСТРОЕК
+  // ==========================================
   const setDefaults = () => {
     const saved = JSON.parse(localStorage.getItem('subsSettings') || '{}');
     if (saved.engine) {
@@ -649,7 +604,7 @@
     previewCard.style.display = 'block';
     playerCard.style.display = 'block';
     
-    // Настройка плеера
+    // 4. Настройка плеера
     playerSlider.max = data.rows.length - 1;
     playerSlider.value = 0;
     const updatePlayerText = (idx) => {
@@ -762,11 +717,11 @@
     catch (err) { setStatus('Ошибка: ' + err.message, 'error'); }
   });
 
-  // === ОПЛАТА ===
+  // === 5. ОПЛАТА (С EMAIL) ===
   if (payBtn) payBtn.addEventListener('click', async () => {
     const email = $('payEmail')?.value.trim();
-    if (!email) {
-      alert('Пожалуйста, введите ваш Email для чека и восстановления доступа.');
+    if (!email || !email.includes('@')) {
+      alert('Пожалуйста, введите корректный Email для чека и восстановления доступа.');
       return;
     }
     payBtn.disabled = true;
