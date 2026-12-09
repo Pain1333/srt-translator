@@ -3,32 +3,24 @@
 
 {% block content %}
 
-<!-- 1. КНОПКА ТЁМНОЙ ТЕМЫ (в правом верхнем углу) -->
-<div style="position:absolute; top:20px; right:20px; z-index:100;">
-  <button id="themeToggle" style="background:var(--card); border:1px solid var(--border); color:var(--text); border-radius:50%; width:44px; height:44px; font-size:22px; cursor:pointer; box-shadow:var(--shadow-sm); display:flex; align-items:center; justify-content:center; transition:transform 0.2s;">
-    🌙
-  </button>
-</div>
-
 <!-- ========================================== -->
 <!-- НОВЫЙ ЛОГОТИП И СЛОГАН                     -->
 <!-- ========================================== -->
 <style>
   .hero-container {
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    text-align: center; padding: 50px 20px; position: relative; max-width: 900px; margin: 0 auto;
+    text-align: center; padding: 40px 20px 20px; position: relative; max-width: 900px; margin: 0 auto;
   }
+  
+  /* ИСПРАВЛЕННЫЙ ЛОГОТИП (без скачков и вращений) */
   .hero-logo {
     width: 110px; height: 110px; margin-bottom: 24px; position: relative;
     animation: floatLogo 4s ease-in-out infinite;
+    filter: drop-shadow(0 10px 25px rgba(59, 130, 246, 0.4));
   }
-  .hero-logo svg { width: 100%; height: 100%; filter: drop-shadow(0 10px 20px rgba(59, 130, 246, 0.4)); }
-  .hero-logo::before {
-    content: ""; position: absolute; top: -10px; left: -10px; right: -10px; bottom: -10px;
-    background: conic-gradient(from 0deg, transparent, #3b82f6, #8b5cf6, transparent);
-    border-radius: 50%; z-index: -1; animation: spinGlow 4s linear infinite;
-    opacity: 0.6; filter: blur(12px);
-  }
+  
+  .hero-logo svg { width: 100%; height: 100%; }
+  
   .hero-text {
     font-family: 'Inter', -apple-system, sans-serif; display: flex; flex-direction: column;
     align-items: center; gap: 8px; margin: 0; line-height: 1.1;
@@ -46,8 +38,12 @@
     background-size: 300% auto; -webkit-background-clip: text; -webkit-text-fill-color: transparent;
     animation: textShimmer 4s linear infinite; margin-top: 4px; filter: drop-shadow(0 4px 12px rgba(139, 92, 246, 0.3));
   }
-  @keyframes floatLogo { 0% { transform: translateY(0px); } 50% { transform: translateY(-10px); } 100% { transform: translateY(0px); } }
-  @keyframes spinGlow { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+
+  @keyframes floatLogo { 
+    0% { transform: translateY(0px); } 
+    50% { transform: translateY(-8px); } 
+    100% { transform: translateY(0px); } 
+  }
   @keyframes textShimmer { 0% { background-position: 0% center; } 100% { background-position: 300% center; } }
 </style>
 
@@ -100,7 +96,6 @@
   {% else %}
     <strong>Бесплатные попытки исчерпаны.</strong>
     {% if payments_enabled %}
-      <!-- 5. ПОЛЕ EMAIL ПРИ ОПЛАТЕ -->
       <div id="emailBlock" style="margin-top:12px; margin-bottom:10px;">
         <input type="email" id="payEmail" placeholder="Введите Email (для чека и доступа)" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:14px; text-align:center;">
       </div>
@@ -190,7 +185,7 @@
   <h3 style="font-size:15px;margin-bottom:8px;font-weight:600">🎬 Видео или аудио → субтитры</h3>
   <p style="font-size:12px;color:var(--muted);margin-bottom:14px">Загрузите MP4, MOV, MKV, MP3 или WAV — распознаем речь через Whisper и переведём.</p>
   <form id="videoForm" enctype="multipart/form-data">
-    <input type="file" id="videoFile" name="file" accept=".mp4,.mov,.mkv,.avi,.webm,.mp3,.wav,.m4a,.aac,.ogg,.flac" style="width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:var(--radius-sm);font-family:inherit">
+    <input type="file" id="videoFile" name="file" accept=".mp4,.mov,.mkv,.avi,.webm,.mp3,.wav,.m4a,.aac,.ogg,.flac" style="width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:var(--radius-sm);font-family:inherit; background:var(--bg); color:var(--text);">
     <select name="videoLang" id="videoLang" style="margin-bottom:10px">
       {% for code, name in languages.items() %}
         <option value="{{ code }}" {% if code == 'en' %}selected{% endif %}>{{ name }}</option>
@@ -267,38 +262,6 @@
   let selected = [], currentTaskId = null, currentPreview = null;
   let edits = {};
   let editHistory = [], redoStack = [];
-
-  // ==========================================
-  // 1. ТЁМНАЯ ТЕМА
-  // ==========================================
-  const themeToggle = $('themeToggle');
-  const applyTheme = (theme) => {
-    if (theme === 'dark') {
-      document.documentElement.setAttribute('data-theme', 'dark');
-      themeToggle.textContent = '☀️';
-    } else {
-      document.documentElement.removeAttribute('data-theme');
-      themeToggle.textContent = '🌙';
-    }
-  };
-  
-  // Инициализация темы
-  const savedTheme = localStorage.getItem('theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-  applyTheme(savedTheme);
-
-  themeToggle.addEventListener('click', () => {
-    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    const newTheme = isDark ? 'light' : 'dark';
-    localStorage.setItem('theme', newTheme);
-    applyTheme(newTheme);
-  });
-
-  // ==========================================
-  // 3. PWA (Установка на телефон)
-  // ==========================================
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/static/sw.js').catch(err => console.log('SW error:', err));
-  }
 
   // ==========================================
   // 2. СОХРАНЕНИЕ НАСТРОЕК
@@ -651,7 +614,7 @@
       if (r.retimed) flags += `<span class="flag-badge cps-fast">⚡ ${r.cps_before}→${r.cps_after}</span>`;
       else if (r.cps_flag === 'fast') flags += `<span class="flag-badge cps-fast">⚡ CPS ${r.cps}</span>`;
       else if (r.cps_flag === 'slow') flags += `<span class="flag-badge cps-slow">🐢 CPS ${r.cps}</span>`;
-      if (r.glossary_applied) flags += `<span class="flag-badge" style="background:#d1fae5;color:#065f46">📖</span>`;
+      if (r.glossary_applied) flags += `<span class="flag-badge" style="background:rgba(16,185,129,0.15);color:#10b981">📖</span>`;
       if (r.is_literal_dup) flags += `<span class="flag-badge flag-untr">не переведено</span>`;
       else if (r.is_consecutive_dup) flags += `<span class="flag-badge flag-dup">дубль подряд</span>`;
       else if (r.is_translation_dup) flags += `<span class="flag-badge flag-dup">дубль</span>`;
