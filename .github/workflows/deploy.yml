@@ -1,1 +1,28 @@
+name: Build and Push to Yandex Cloud
 
+on:
+  push:
+    branches: [ "основной", "main" ]
+  workflow_dispatch: # Позволяет запустить сборку вручную одной кнопкой
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Login to Yandex Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: cr.yandex
+          username: json_key
+          password: ${{ secrets.YC_SA_JSON_CREDENTIALS }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: cr.yandex/${{ secrets.YC_REGISTRY_ID }}/srt-translator:latest
