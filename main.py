@@ -816,6 +816,13 @@ def apply_speakers_to_ass(subs, speaker_map: Dict[int, str]) -> None:
             ev.name = speaker
 
 
+# ИСПРАВЛЕНИЕ ДЛЯ .SUB ФАЙЛОВ (конвертация кадров в время)
+def _ensure_td(val, fps=25.0):
+    if isinstance(val, (int, float)):
+        return timedelta(seconds=val / fps)
+    return val
+
+
 def _ts_to_ms(m, s, frac):
     if not frac: return (m*60+s)*1000
     return (m*60+s)*1000 + int(frac.ljust(3,"0")[:3])
@@ -946,8 +953,12 @@ def check_line(text, max_chars, is_lrc=False):
 def _bilingual_sep(ext): return "|" if ext == ".sub" else "\n"
 
 
+# ИСПРАВЛЕННАЯ ФУНКЦИЯ ФОРМАТИРОВАНИЯ ВРЕМЕНИ
 def _fmt_td(td):
-    ms = int(td.total_seconds()*1000)
+    if isinstance(td, (int, float)):
+        ms = int((td / 25.0) * 1000)
+    else:
+        ms = int(td.total_seconds() * 1000)
     return f"{ms//3600000:02d}:{(ms%3600000)//60000:02d}:{(ms%60000)//1000:02d},{ms%1000:03d}"
 
 
@@ -1108,7 +1119,12 @@ def retime_events(events: list) -> Tuple[int, Dict[int, Tuple[float, float]]]:
         clean = strip_ass_tags(ev.text)
         if len(clean) < 5:
             continue
-        dur_s = (ev.end - ev.start).total_seconds()
+        
+        # ИСПРАВЛЕНИЕ: используем _ensure_td
+        ev_start = _ensure_td(ev.start)
+        ev_end = _ensure_td(ev.end)
+        dur_s = (ev_end - ev_start).total_seconds()
+        
         if dur_s <= 0:
             continue
         cps = len(clean) / dur_s
@@ -1119,14 +1135,14 @@ def retime_events(events: list) -> Tuple[int, Dict[int, Tuple[float, float]]]:
         if needed_extra_s <= 0:
             continue
         if i + 1 < len(sorted_events):
-            next_start = sorted_events[i + 1].start
-            max_extra_s = (next_start - ev.end).total_seconds() - (MIN_GAP_MS / 1000.0)
+            next_start = _ensure_td(sorted_events[i + 1].start)
+            max_extra_s = (next_start - ev_end).total_seconds() - (MIN_GAP_MS / 1000.0)
         else:
             max_extra_s = needed_extra_s
         extra_s = min(needed_extra_s, max(0, max_extra_s))
         if extra_s > 0.05:
-            ev.end = ev.end + timedelta(seconds=extra_s)
-            new_dur_s = (ev.end - ev.start).total_seconds()
+            ev.end = ev_end + timedelta(seconds=extra_s)
+            new_dur_s = (ev.end - ev_start).total_seconds()
             new_cps = len(clean) / new_dur_s if new_dur_s > 0 else 0
             info[id(ev)] = (round(cps, 1), round(new_cps, 1))
             retimed += 1
@@ -1253,7 +1269,11 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task,
 
     for ev in events:
         clean = strip_ass_tags(ev.text)
-        dur_ms = (ev.end - ev.start).total_seconds() * 1000
+        # ИСПРАВЛЕНИЕ: используем _ensure_td
+        ev_start = _ensure_td(ev.start)
+        ev_end = _ensure_td(ev.end)
+        dur_ms = (ev_end - ev_start).total_seconds() * 1000
+        
         cps = calculate_cps(clean, dur_ms)
         if cps > CPS_MAX and len(clean) > max_chars and ext in (".srt", ".vtt", ".ass", ".ssa"):
             new_full = auto_wrap(ev.text, max_chars, is_ass=(ext in (".ass", ".ssa")))
@@ -1266,7 +1286,12 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task,
 
     for i, ev in enumerate(events):
         translated_clean = strip_ass_tags(ev.text)
-        duration_ms = (ev.end - ev.start).total_seconds() * 1000
+        
+        # ИСПРАВЛЕНИЕ: используем _ensure_td
+        ev_start = _ensure_td(ev.start)
+        ev_end = _ensure_td(ev.end)
+        duration_ms = (ev_end - ev_start).total_seconds() * 1000
+        
         cps = calculate_cps(translated_clean, duration_ms)
         chk = check_line(translated_clean, max_chars)
         rti = retimed_info.get(id(ev))
@@ -1275,7 +1300,9 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task,
             for src, tgt in (glossary or {}).items()
         )
         rows.append({
-            "index": offset+i, "time": f"{_fmt_td(ev.start)} → {_fmt_td(ev.end)}",
+            "index": offset+i, 
+            # ИСПРАВЛЕНИЕ: используем _fmt_td к ev_start и ev_end
+            "time": f"{_fmt_td(ev_start)} → {_fmt_td(ev_end)}",
             "original": originals[i], "translated": translated_clean,
             "too_long": chk["too_long"], "max_line": chk["max_line"], "warnings": chk["warnings"],
             "cps": round(cps, 1), "cps_flag": "fast" if cps > CPS_MAX else ("slow" if cps < CPS_MIN else None),
@@ -1996,11 +2023,14 @@ async def download_with_edits(task_id: str, request: Request, sid: Optional[str]
             new_text = edits[key] if key in edits else ev.text
             if bilingual: ev.text = f"{rows[i]['original']}{sep}{new_text}"
             else: ev.text = new_text
+            
             if time_shift_ms:
                 shift = timedelta(milliseconds=time_shift_ms)
-                ev.start = max(timedelta(0), ev.start + shift)
-                ev.end = max(timedelta(0), ev.end + shift)
+                # ИСПРАВЛЕНИЕ: используем _ensure_td
+                ev.start = max(timedelta(0), _ensure_td(ev.start) + shift)
+                ev.end = max(timedelta(0), _ensure_td(ev.end) + shift)
                 if ev.end < ev.start: ev.end = ev.start + timedelta(milliseconds=500)
+                
         if task.output_format == "txt":
             out = "\n".join((f"{rows[i]['original']}\n{edits.get(str(i), rows[i]['translated'])}" if bilingual else edits.get(str(i), rows[i]['translated'])) for i in range(len(rows)))
         else:
