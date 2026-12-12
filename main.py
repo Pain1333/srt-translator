@@ -1,4 +1,3 @@
-
 import io
 import os
 import re
@@ -300,7 +299,7 @@ if CLOUDRU_API_KEY:
     cloudru_client = AsyncOpenAI(
         api_key=CLOUDRU_API_KEY,
         base_url="https://foundation-models.api.cloud.ru/v1",
-        timeout=120.0,
+        timeout=45.0,
     )
 
 # ---------- Лимиты ----------
@@ -563,7 +562,7 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str,
     return texts
 
 
-async def translate_gigachat_batch(texts: List[str], target_lang: str, context: List[str] = None, glossary: Optional[Dict[str, str]] = None, retries: int = 2) -> List[str]:
+async def translate_gigachat_batch(texts: List[str], target_lang: str, context: List[str] = None, glossary: Optional[Dict[str, str]] = None, retries: int = 1) -> List[str]:
     if not cloudru_client or not texts: return texts
     ctx_block = "\n".join(f"[контекст, не переводить] {c}" for c in (context or []) if c.strip())
     glossary_block = ""
@@ -1443,7 +1442,7 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
         parsed_all = []; grand_total = 0; failed = []
         for raw, name in files_data:
             try:
-                ext, parsed, n, enc_info = parse_file_to_events(raw, name)
+                ext, parsed, n, enc_info = await asyncio.to_thread(parse_file_to_events, raw, name)
                 parsed_all.append((name, ext, parsed)); grand_total += n
                 if not task.encoding_info: task.encoding_info = enc_info
             except ValueError as e: failed.append(str(e))
@@ -1451,44 +1450,48 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
         task.total = grand_total
 
         user_glossary = dict(task.glossary) if task.glossary else {}
-        # FIX: батчированный глоссарий — все термины одним запросом
-        # Guard: не зовём API, если YandexGPT не настроен, и не ретраим зависший запрос
-        auto_terms = {}
-        if (len(parsed_all) > 1 or grand_total > 20) and not task.cancelled:
-            task.status = "glossary"
+        # FIX: глоссарий — ограниченный по объёму, CPU-часть в to_thread, статус всегда уходит вперёд
+        try:
             task.message = "Ищем повторяющиеся термины…"
-            pseudo_rows = []
-            for name, ext, parsed in parsed_all:
-                if ext == LRC_EXT:
-                    for it in parsed: pseudo_rows.append({"original": it["text"]})
+            if yandexgpt_client and (len(parsed_all) > 1 or grand_total > 20) and not task.cancelled:
+                pseudo_rows = []
+                for name, ext, parsed in parsed_all:
+                    if ext == LRC_EXT:
+                        for it in parsed: pseudo_rows.append({"original": it.get("text", "")})
+                    else:
+                        for e in parsed:
+                            if e.text.strip(): pseudo_rows.append({"original": strip_ass_tags(e.text)})
+                total_chars = sum(len(r["original"]) for r in pseudo_rows)
+                if total_chars <= 1_000_000 and len(pseudo_rows) <= 2000:
+                    auto_terms = await asyncio.to_thread(extract_glossary_terms, pseudo_rows)
+                    slots = GLOSSARY_MAX_TERMS - len(user_glossary)
+                    terms_list = list(auto_terms.keys())[:slots] if slots > 0 else []
+                    if terms_list:
+                        task.message = f"Глоссарий: {len(terms_list)} терминов…"
+                        log.info("Glossary: %d terms, %d chars (engine=%s)", len(terms_list), total_chars, engine)
+                        try:
+                            translated_terms = await asyncio.wait_for(
+                                translate_yandexgpt_batch(terms_list, target_lang, None, None, retries=0),
+                                timeout=12.0
+                            )
+                            for term, tr in zip(terms_list, translated_terms):
+                                if tr and tr.strip() and tr.lower() != term.lower():
+                                    user_glossary[term] = tr.strip()
+                        except asyncio.TimeoutError:
+                            log.warning("Глоссарий: таймаут 12 сек — пропускаем")
+                        except Exception as e:
+                            log.warning("Глоссарий: ошибка — %s", e)
+                    else:
+                        task.message = "Переводим…"
                 else:
-                    for e in parsed:
-                        if e.text.strip(): pseudo_rows.append({"original": strip_ass_tags(e.text)})
-            auto_terms = extract_glossary_terms(pseudo_rows)
-        if auto_terms and not task.cancelled:
-            slots = GLOSSARY_MAX_TERMS - len(user_glossary)
-            terms_list = list(auto_terms.keys())[:slots]
-            # нет клиента / движок без YandexGPT — термины не переводим, а не ждём сеть
-            if terms_list and yandexgpt_client:
-                task.message = f"Глоссарий: {len(terms_list)} терминов…"
-                log.info("Glossary: translating %d terms (engine=%s)", len(terms_list), engine)
-                try:
-                    translated_terms = await asyncio.wait_for(
-                        translate_yandexgpt_batch(terms_list, target_lang, None, None, retries=0),
-                        timeout=12.0
-                    )
-                    for term, tr in zip(terms_list, translated_terms):
-                        if tr and tr.strip() and tr.lower() != term.lower():
-                            user_glossary[term] = tr.strip()
-                except asyncio.TimeoutError:
-                    log.warning("Глоссарий: таймаут 12 сек — пропускаем")
-                except Exception as e:
-                    log.warning("Глоссарий: ошибка — %s", e)
+                    log.info("Glossary: skip (too heavy: %d chars, %d rows)", total_chars, len(pseudo_rows))
+                    task.message = "Переводим…"
             else:
-                log.info("Glossary: YandexGPT не настроен или терминов нет — пропускаем (%d terms)", len(terms_list))
-            task.glossary = user_glossary
-        task.status = "translating"
-
+                task.message = "Переводим…"
+        except Exception as e:
+            log.warning("Glossary: fatal — %s", e)
+            task.message = "Переводим…"
+        task.glossary = user_glossary
         task.status = "translating"
         outputs, all_rows = [], []; offset = 0; file_ranges: List[Tuple[str, int, int]] = []
         for name, ext, parsed in parsed_all:
