@@ -1,3 +1,4 @@
+
 import io
 import os
 import re
@@ -1451,6 +1452,8 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
 
         user_glossary = dict(task.glossary) if task.glossary else {}
         # FIX: батчированный глоссарий — все термины одним запросом
+        # Guard: не зовём API, если YandexGPT не настроен, и не ретраим зависший запрос
+        auto_terms = {}
         if (len(parsed_all) > 1 or grand_total > 20) and not task.cancelled:
             task.status = "glossary"
             task.message = "Ищем повторяющиеся термины…"
@@ -1462,23 +1465,29 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
                     for e in parsed:
                         if e.text.strip(): pseudo_rows.append({"original": strip_ass_tags(e.text)})
             auto_terms = extract_glossary_terms(pseudo_rows)
+        if auto_terms and not task.cancelled:
             slots = GLOSSARY_MAX_TERMS - len(user_glossary)
-            if auto_terms and slots > 0:
-                terms_list = list(auto_terms.keys())[:slots]
+            terms_list = list(auto_terms.keys())[:slots]
+            # нет клиента / движок без YandexGPT — термины не переводим, а не ждём сеть
+            if terms_list and yandexgpt_client:
                 task.message = f"Глоссарий: {len(terms_list)} терминов…"
+                log.info("Glossary: translating %d terms (engine=%s)", len(terms_list), engine)
                 try:
                     translated_terms = await asyncio.wait_for(
-                        translate_yandexgpt_batch(terms_list, target_lang, None, None),
-                        timeout=25.0
+                        translate_yandexgpt_batch(terms_list, target_lang, None, None, retries=0),
+                        timeout=12.0
                     )
                     for term, tr in zip(terms_list, translated_terms):
                         if tr and tr.strip() and tr.lower() != term.lower():
                             user_glossary[term] = tr.strip()
                 except asyncio.TimeoutError:
-                    log.warning("Глоссарий: таймаут 25 сек — пропускаем")
+                    log.warning("Глоссарий: таймаут 12 сек — пропускаем")
                 except Exception as e:
                     log.warning("Глоссарий: ошибка — %s", e)
+            else:
+                log.info("Glossary: YandexGPT не настроен или терминов нет — пропускаем (%d terms)", len(terms_list))
             task.glossary = user_glossary
+        task.status = "translating"
 
         task.status = "translating"
         outputs, all_rows = [], []; offset = 0; file_ranges: List[Tuple[str, int, int]] = []
