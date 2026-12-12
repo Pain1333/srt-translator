@@ -1,4 +1,3 @@
-
 import io
 import os
 import re
@@ -287,13 +286,21 @@ YC_FOLDER_ID = os.getenv("YC_FOLDER_ID", "")
 YC_MODEL = os.getenv("YC_MODEL", "yandexgpt-5.1")
 yandexgpt_client = None
 if YC_API_KEY and YC_FOLDER_ID:
-    yandexgpt_client = AsyncOpenAI(api_key=YC_API_KEY, base_url="https://ai.api.cloud.yandex.net/v1")
+    yandexgpt_client = AsyncOpenAI(
+        api_key=YC_API_KEY,
+        base_url="https://ai.api.cloud.yandex.net/v1",
+        timeout=60.0  # Защита от зависаний
+    )
 
 # ---------- Cloud.ru (GigaChat) ----------
 CLOUDRU_API_KEY = os.getenv("CLOUDRU_API_KEY", "")
 cloudru_client = None
 if CLOUDRU_API_KEY:
-    cloudru_client = AsyncOpenAI(api_key=CLOUDRU_API_KEY, base_url="https://foundation-models.api.cloud.ru/v1")
+    cloudru_client = AsyncOpenAI(
+        api_key=CLOUDRU_API_KEY,
+        base_url="https://foundation-models.api.cloud.ru/v1",
+        timeout=120.0 # Увеличенный таймаут для GigaChat
+    )
 
 # ---------- Лимиты ----------
 FREE_TRIALS = 3
@@ -312,7 +319,7 @@ MAX_INPUT_LINES = 3000
 MAX_TRANSLATE_CALLS_PER_FILE = 1500
 CACHE_TTL_DAYS = 60
 _PAYMENT_LOCK_TTL = 300
-GIGACHAT_BATCH_SIZE = 12
+GIGACHAT_BATCH_SIZE = 6  # Уменьшено для скорости ответа
 GIGACHAT_CONTEXT = 3
 GLOSSARY_MAX_TERMS = 10
 
@@ -354,12 +361,12 @@ limiter = Limiter(key_func=get_remote_address)
 TRANSLATE_SEM = asyncio.Semaphore(MAX_TRANSLATE_CONCURRENCY)
 _payment_locks: Dict[str, float] = {}
 _payment_lock_obj = asyncio.Lock()
-_giga_sem = asyncio.Semaphore(3)
+# Уменьшено до 1, чтобы избежать ошибок "Too Many Requests" на GigaChat
+_giga_sem = asyncio.Semaphore(1)
 _yandex_sem = asyncio.Semaphore(3)
 
 
-class TaskCancelled(Exception):
-    pass
+class TaskCancelled(Exception): pass
 
 
 class CircuitBreaker:
@@ -568,7 +575,6 @@ async def translate_hybrid(text: str, target_lang: str, context: Optional[List[s
         return out
     else: return text
     if not cloudru_client or base == text or _breaker_gigachat.is_open():
-        # ИСПРАВЛЕНО: полностью убрали cache_set в fallback-ветке
         return base
     glossary_block = ""
     if glossary:
@@ -733,17 +739,10 @@ def apply_speakers_to_ass(subs, speaker_map: Dict[int, str]) -> None:
 
 
 def _ensure_td(val, fps=25.0):
-    # pysubs2 1.x хранит .start/.end как целые миллисекунды; timedelta возвращаем как есть.
-    # bool исключаем явно (isinstance(True, int) == True); float тоже трактуем как мс.
-    if isinstance(val, timedelta):
-        return val
-    if isinstance(val, bool):
-        return timedelta(seconds=val)
-    if isinstance(val, (int, float)):
-        return timedelta(milliseconds=val)
+    if isinstance(val, timedelta): return val
+    if isinstance(val, bool): return timedelta(seconds=val)
+    if isinstance(val, (int, float)): return timedelta(milliseconds=val)
     return val
-
-
 
 
 def _ts_to_ms(m, s, frac):
