@@ -280,7 +280,7 @@ if PAYMENTS_ENABLED:
     Configuration.account_id = SHOP_ID
     Configuration.secret_key = SECRET_KEY
 
-# ---------- YandexGPT ----------
+# ---------- YandexGPT (timeout 25s) ----------
 YC_API_KEY = os.getenv("YC_API_KEY", "")
 YC_FOLDER_ID = os.getenv("YC_FOLDER_ID", "")
 YC_MODEL = os.getenv("YC_MODEL", "yandexgpt-5.1")
@@ -289,17 +289,17 @@ if YC_API_KEY and YC_FOLDER_ID:
     yandexgpt_client = AsyncOpenAI(
         api_key=YC_API_KEY,
         base_url="https://ai.api.cloud.yandex.net/v1",
-        timeout=60.0  # Защита от зависаний
+        timeout=25.0,
     )
 
-# ---------- Cloud.ru (GigaChat) ----------
+# ---------- Cloud.ru (GigaChat, timeout 120s) ----------
 CLOUDRU_API_KEY = os.getenv("CLOUDRU_API_KEY", "")
 cloudru_client = None
 if CLOUDRU_API_KEY:
     cloudru_client = AsyncOpenAI(
         api_key=CLOUDRU_API_KEY,
         base_url="https://foundation-models.api.cloud.ru/v1",
-        timeout=120.0 # Увеличенный таймаут для GigaChat
+        timeout=120.0,
     )
 
 # ---------- Лимиты ----------
@@ -319,7 +319,7 @@ MAX_INPUT_LINES = 3000
 MAX_TRANSLATE_CALLS_PER_FILE = 1500
 CACHE_TTL_DAYS = 60
 _PAYMENT_LOCK_TTL = 300
-GIGACHAT_BATCH_SIZE = 6  # Уменьшено для скорости ответа
+GIGACHAT_BATCH_SIZE = 12   # увеличено (было 6)
 GIGACHAT_CONTEXT = 3
 GLOSSARY_MAX_TERMS = 10
 
@@ -361,8 +361,7 @@ limiter = Limiter(key_func=get_remote_address)
 TRANSLATE_SEM = asyncio.Semaphore(MAX_TRANSLATE_CONCURRENCY)
 _payment_locks: Dict[str, float] = {}
 _payment_lock_obj = asyncio.Lock()
-# Уменьшено до 1, чтобы избежать ошибок "Too Many Requests" на GigaChat
-_giga_sem = asyncio.Semaphore(1)
+_giga_sem = asyncio.Semaphore(2)  # увеличено с 1 до 2
 _yandex_sem = asyncio.Semaphore(3)
 
 
@@ -516,6 +515,53 @@ async def translate_yandexgpt(text: str, target_lang: str, glossary: Optional[Di
             return text
 
 
+async def translate_yandexgpt_batch(texts: List[str], target_lang: str,
+                                    context: List[str] = None,
+                                    glossary: Optional[Dict[str, str]] = None,
+                                    retries: int = 1) -> List[str]:
+    """Батчированный перевод YandexGPT — ×10–12 быстрее построчного."""
+    if not yandexgpt_client or not texts:
+        return texts
+    ctx_block = "\n".join(f"[контекст] {c}" for c in (context or []) if c.strip())
+    glossary_block = ""
+    if glossary:
+        rules = "\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
+        glossary_block = f"\n\nГЛОССАРИЙ:\n{rules}\n"
+    numbered = "\n".join(f"{i+1}. {t}" for i, t in enumerate(texts))
+    model_uri = f"gpt://{YC_FOLDER_ID}/{YC_MODEL}"
+    system_prompt = (
+        f"Ты профессиональный переводчик субтитров на {LANGUAGES.get(target_lang, target_lang)}. "
+        f"Верни строго пронумерованные строки «1. <текст>», без пояснений."
+    )
+    prompt = f"{ctx_block}{glossary_block}\n{numbered}"
+    for attempt in range(retries + 1):
+        async with _yandex_sem:
+            try:
+                resp = await yandexgpt_client.chat.completions.create(
+                    model=model_uri,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": prompt},
+                    ],
+                    temperature=0.3, max_tokens=2500,
+                )
+                content = resp.choices[0].message.content
+                out = []
+                for line in content.splitlines():
+                    m = re.match(r"^\s*\d+\.\s*(.+)$", line)
+                    if m: out.append(m.group(1).strip())
+                if len(out) == len(texts):
+                    _breaker_yandex.record_success()
+                    return out
+                log.warning("YandexGPT batch: %d/%d (attempt %d)", len(out), len(texts), attempt + 1)
+            except Exception as e:
+                _breaker_yandex.record_failure()
+                log.warning("YandexGPT batch attempt %d failed: %s", attempt + 1, e)
+        if attempt < retries: await asyncio.sleep(1.0)
+    log.error("YandexGPT batch failed after %d attempts. Returning originals for %d lines.", retries + 1, len(texts))
+    return texts
+
+
 async def translate_gigachat_batch(texts: List[str], target_lang: str, context: List[str] = None, glossary: Optional[Dict[str, str]] = None, retries: int = 2) -> List[str]:
     if not cloudru_client or not texts: return texts
     ctx_block = "\n".join(f"[контекст, не переводить] {c}" for c in (context or []) if c.strip())
@@ -569,10 +615,8 @@ async def translate_hybrid(text: str, target_lang: str, context: Optional[List[s
     if yandexgpt_client and not _breaker_yandex.is_open():
         base = await translate_yandexgpt(text, target_lang, glossary)
     elif cloudru_client and not _breaker_gigachat.is_open():
-        out = await translate_gigachat_single(text, target_lang, context, glossary)
-        if out and out != text:
-            cache_set(text, "auto", target_lang, "hybrid", out)
-        return out
+        # не кэшируем GigaChat-результат как hybrid
+        return await translate_gigachat_single(text, target_lang, context, glossary)
     else: return text
     if not cloudru_client or base == text or _breaker_gigachat.is_open():
         return base
@@ -740,8 +784,8 @@ def apply_speakers_to_ass(subs, speaker_map: Dict[int, str]) -> None:
 
 def _ensure_td(val, fps=25.0):
     if isinstance(val, timedelta): return val
-    if isinstance(val, bool): return timedelta(seconds=val)
-    if isinstance(val, (int, float)): return timedelta(milliseconds=val)
+    if isinstance(val, bool): return timedelta(seconds=int(val))
+    if isinstance(val, (int, float)): return timedelta(milliseconds=int(val))
     return val
 
 
@@ -902,7 +946,6 @@ class Task:
     progress_updated_at: float = field(default_factory=time.time)
     structured_total: int = 0
 
-
     def record_tick(self):
         now = time.time()
         self.eta_ticks.append(now)
@@ -982,18 +1025,25 @@ def parse_file_to_events(raw, name):
     events = [e for e in subs if e.text.strip()]
     if not events: raise ValueError(f"{name}: нет субтитров")
     if len(events) > MAX_INPUT_LINES: raise ValueError(f"{name}: >{MAX_INPUT_LINES} строк")
+    # FIX: нормализуем start/end сразу, чтобы не было сюрпризов позже
+    for ev in events:
+        ev.start = _ensure_td(ev.start)
+        ev.end = _ensure_td(ev.end)
     return ext, subs, len(events), {"encoding": enc, "converted": converted}
 
 
 def retime_events(events: list) -> Tuple[int, Dict[int, Tuple[float, float]]]:
     if not ENABLE_RETIMING or not events: return 0, {}
+    # FIX: нормализация в-плейс — гарантирует, что все start/end имеют тип timedelta
+    for ev in events:
+        ev.start = _ensure_td(ev.start)
+        ev.end = _ensure_td(ev.end)
     sorted_events = sorted(events, key=lambda e: e.start)
     retimed = 0; info: Dict[int, Tuple[float, float]] = {}
     for i, ev in enumerate(sorted_events):
         clean = strip_ass_tags(ev.text)
         if len(clean) < 5: continue
-        ev_start = _ensure_td(ev.start); ev_end = _ensure_td(ev.end)
-        dur_s = (ev_end - ev_start).total_seconds()
+        dur_s = (ev.end - ev.start).total_seconds()
         if dur_s <= 0: continue
         cps = len(clean) / dur_s
         if cps <= CPS_MAX: continue
@@ -1001,13 +1051,13 @@ def retime_events(events: list) -> Tuple[int, Dict[int, Tuple[float, float]]]:
         needed_extra_s = target_dur_s - dur_s
         if needed_extra_s <= 0: continue
         if i + 1 < len(sorted_events):
-            next_start = _ensure_td(sorted_events[i + 1].start)
-            max_extra_s = (next_start - ev_end).total_seconds() - (MIN_GAP_MS / 1000.0)
+            next_start = sorted_events[i + 1].start
+            max_extra_s = (next_start - ev.end).total_seconds() - (MIN_GAP_MS / 1000.0)
         else: max_extra_s = needed_extra_s
         extra_s = min(needed_extra_s, max(0, max_extra_s))
         if extra_s > 0.05:
-            ev.end = ev_end + timedelta(seconds=extra_s)
-            new_dur_s = (ev.end - ev_start).total_seconds()
+            ev.end = ev.end + timedelta(seconds=extra_s)
+            new_dur_s = (ev.end - ev.start).total_seconds()
             new_cps = len(clean) / new_dur_s if new_dur_s > 0 else 0
             info[id(ev)] = (round(cps, 1), round(new_cps, 1))
             retimed += 1
@@ -1036,19 +1086,28 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
                     task.record_tick()
                     if task.cancelled: raise TaskCancelled()
         else:
-            for i, item in enumerate(parsed):
+            # FIX: батчирование YandexGPT/Hybrid для LRC
+            for b_start in range(0, len(parsed), GIGACHAT_BATCH_SIZE):
                 if task.cancelled: raise TaskCancelled()
-                if item["text"].strip():
-                    if calls >= MAX_TRANSLATE_CALLS_PER_FILE: raise ValueError("Слишком много строк")
-                    translated_val = await _translate_one(item["text"], target_lang, engine, None, glossary)
-                    item["_fallback"] = (translated_val == item["text"])
-                    item["text"] = translated_val
+                batch = parsed[b_start:b_start + GIGACHAT_BATCH_SIZE]
+                texts = [it["text"] for it in batch]
+                ctx = [it["text"] for it in parsed[max(0, b_start - GIGACHAT_CONTEXT):b_start]]
+
+                if engine == "yandexgpt":
+                    translated = await translate_yandexgpt_batch(texts, target_lang, ctx, glossary)
+                else:  # hybrid
+                    base_batch = await translate_yandexgpt_batch(texts, target_lang, ctx, glossary)
+                    translated = await translate_gigachat_batch(base_batch, target_lang, ctx, glossary)
+
+                for j, (it, tr) in enumerate(zip(batch, translated)):
+                    it["_fallback"] = (tr == texts[j])
+                    it["text"] = tr
                     calls += 1
-                else:
-                    item["_fallback"] = False
-                task.progress = offset + i + 1; task.total = grand_total
-                task.message = f"Переводим LRC: {task.progress} из {task.total}"
-                task.record_tick()
+                    task.progress = offset + b_start + j + 1
+                    task.total = grand_total
+                    task.message = f"Переводим LRC: {task.progress} из {task.total}"
+                    task.record_tick()
+                    if task.cancelled: raise TaskCancelled()
 
         for i, item in enumerate(parsed):
             item["original"] = originals[i]
@@ -1110,21 +1169,36 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
                 task.record_tick()
                 if task.cancelled: raise TaskCancelled()
     else:
-        for i, ev in enumerate(events):
+        # FIX: батчирование YandexGPT/Hybrid для SRT/ASS/VTT
+        for b_start in range(0, len(events), GIGACHAT_BATCH_SIZE):
             if task.cancelled: raise TaskCancelled()
-            protected, tags = protect_tags(ev.text)
-            task.tags_before += len(tags)
-            if calls >= MAX_TRANSLATE_CALLS_PER_FILE: raise ValueError("Слишком много строк")
-            if protected.strip():
-                translated = await _translate_one(protected, target_lang, engine, None, glossary)
-                ev._fallback = (translated == protected)
-                ev.text = restore_tags(translated, tags)
-            else:
-                ev._fallback = False
-            task.tags_after += count_ass_tags(ev.text); calls += 1
-            task.progress = offset + i + 1; task.total = grand_total
-            task.message = f"Переводим: {task.progress} из {task.total}"
-            task.record_tick()
+            batch = events[b_start:b_start + GIGACHAT_BATCH_SIZE]
+            protected_batch, tags_batch = [], []
+            for ev in batch:
+                p, t = protect_tags(ev.text)
+                protected_batch.append(p)
+                tags_batch.append(t)
+                task.tags_before += len(t)
+
+            ctx_orig = [strip_ass_tags(events[i].text)
+                        for i in range(max(0, b_start - GIGACHAT_CONTEXT), b_start)]
+
+            if engine == "yandexgpt":
+                translated = await translate_yandexgpt_batch(protected_batch, target_lang, ctx_orig, glossary)
+            else:  # hybrid
+                base_batch = await translate_yandexgpt_batch(protected_batch, target_lang, ctx_orig, glossary)
+                translated = await translate_gigachat_batch(base_batch, target_lang, ctx_orig, glossary)
+
+            for j, (ev, t, tr) in enumerate(zip(batch, tags_batch, translated)):
+                ev._fallback = (tr == protected_batch[j])
+                ev.text = restore_tags(tr, t)
+                task.tags_after += count_ass_tags(ev.text)
+                calls += 1
+                task.progress = offset + b_start + j + 1
+                task.total = grand_total
+                task.message = f"Переводим: {task.progress} из {task.total}"
+                task.record_tick()
+                if task.cancelled: raise TaskCancelled()
 
     for ev in events:
         clean = strip_ass_tags(ev.text)
@@ -1170,6 +1244,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
         out = "\n".join((f"{r['original']}\n{r['translated']}" if bilingual else r["translated"]) for r in rows)
         return out, rows, subs
 
+    out_subs = None
     if bilingual:
         sep = _bilingual_sep(ext)
         out_subs = copy.deepcopy(subs)
@@ -1179,10 +1254,13 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
     else:
         out = subs.to_string(format_=PYSUBS2_FORMATS[ext])
 
-    if ext == ".vtt" and speaker_map: out = apply_speakers_to_vtt(out, speaker_map)
+    # FIX: применяем speakers к правильному объекту (bilingual или обычному)
+    if ext == ".vtt" and speaker_map:
+        out = apply_speakers_to_vtt(out, speaker_map)
     if ext in (".ass", ".ssa") and speaker_map:
-        apply_speakers_to_ass(subs, speaker_map)
-        out = subs.to_string(format_=PYSUBS2_FORMATS[ext])
+        target_subs = out_subs if out_subs is not None else subs
+        apply_speakers_to_ass(target_subs, speaker_map)
+        out = target_subs.to_string(format_=PYSUBS2_FORMATS[ext])
 
     return out, rows, subs
 
@@ -1372,8 +1450,10 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
         task.total = grand_total
 
         user_glossary = dict(task.glossary) if task.glossary else {}
+        # FIX: батчированный глоссарий — все термины одним запросом
         if (len(parsed_all) > 1 or grand_total > 20) and not task.cancelled:
-            task.status = "glossary"; task.message = "Строим глоссарий…"
+            task.status = "glossary"
+            task.message = "Ищем повторяющиеся термины…"
             pseudo_rows = []
             for name, ext, parsed in parsed_all:
                 if ext == LRC_EXT:
@@ -1384,14 +1464,20 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
             auto_terms = extract_glossary_terms(pseudo_rows)
             slots = GLOSSARY_MAX_TERMS - len(user_glossary)
             if auto_terms and slots > 0:
-                for term in list(auto_terms.keys()):
-                    if len(user_glossary) >= slots: break
-                    if term in user_glossary: continue
-                    try:
-                        translated = await _translate_one(term, target_lang, engine, None, None)
-                        if translated and translated.strip() and translated.lower() != term.lower():
-                            user_glossary[term] = translated.strip()
-                    except Exception as e: log.warning("Glossary term '%s' failed: %s", term, e)
+                terms_list = list(auto_terms.keys())[:slots]
+                task.message = f"Глоссарий: {len(terms_list)} терминов…"
+                try:
+                    translated_terms = await asyncio.wait_for(
+                        translate_yandexgpt_batch(terms_list, target_lang, None, None),
+                        timeout=25.0
+                    )
+                    for term, tr in zip(terms_list, translated_terms):
+                        if tr and tr.strip() and tr.lower() != term.lower():
+                            user_glossary[term] = tr.strip()
+                except asyncio.TimeoutError:
+                    log.warning("Глоссарий: таймаут 25 сек — пропускаем")
+                except Exception as e:
+                    log.warning("Глоссарий: ошибка — %s", e)
             task.glossary = user_glossary
 
         task.status = "translating"
@@ -1664,10 +1750,10 @@ async def start_video(request: Request, response: Response,
 async def progress(task_id: str, sid: Optional[str] = Cookie(None)):
     task = _check_task(task_id, sid)
     async def stream():
-        last_sent = (-1, ""); last_push = 0.0
+        last_sent = (-1, "", ""); last_push = 0.0
         while True:
             now = time.time()
-            cur = (task.progress, task.status)
+            cur = (task.progress, task.status, task.message)
             should_send = (cur != last_sent) or (now - last_push > 3.0)
             if should_send:
                 last_sent = cur; last_push = now
@@ -1787,6 +1873,10 @@ async def download_with_edits(task_id: str, request: Request, sid: Optional[str]
                 ev.start = max(timedelta(0), _ensure_td(ev.start) + shift)
                 ev.end = max(timedelta(0), _ensure_td(ev.end) + shift)
                 if ev.end < ev.start: ev.end = ev.start + timedelta(milliseconds=500)
+        # FIX: нормализация типов перед сохранением
+        for ev in events:
+            ev.start = _ensure_td(ev.start)
+            ev.end = _ensure_td(ev.end)
         if task.output_format == "txt":
             out = "\n".join((f"{rows[i]['original']}\n{edits.get(str(i), rows[i]['translated'])}" if bilingual else edits.get(str(i), rows[i]['translated'])) for i in range(len(rows)))
         else: out = out_subs.to_string(format_=PYSUBS2_FORMATS[ext])
