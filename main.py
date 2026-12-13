@@ -332,10 +332,17 @@ for _path, _content in [
     ("templates/translate_format.html", _STUB_TRANSLATE),
     ("templates/success.html", _STUB_SUCCESS),
 ]:
-    if not os.path.exists(_path):
+    _old = None
+    try:
+        if os.path.exists(_path):
+            with open(_path, encoding="utf-8") as _f:
+                _old = _f.read()
+    except Exception:
+        _old = None
+    if _old != _content:
         with open(_path, "w", encoding="utf-8") as _f:
             _f.write(_content)
-        log.warning("Created STUB %s", _path)
+        log.warning("STUB written: %s", _path)
 
 if not os.path.exists("static/manifest.json"):
     with open("static/manifest.json", "w") as _f:
