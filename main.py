@@ -84,15 +84,18 @@ header p{color:var(--muted);font-size:15px}
 input,select,textarea{width:100%;padding:12px 14px;font-size:15px;border:1px solid var(--border);border-radius:10px;margin-top:8px;font-family:inherit;background:#fff}
 button{width:100%;padding:14px;font-size:16px;font-weight:700;color:#fff;background:var(--accent);border:none;border-radius:12px;cursor:pointer;margin-top:18px}
 button:disabled{opacity:.5;cursor:not-allowed}
+.pillbtn{display:inline-block;margin-top:10px;padding:8px 16px;border:1px solid var(--accent);color:var(--accent);border-radius:999px;font-size:13px;text-decoration:none;font-weight:600}
+.pillbtn:hover{background:var(--accent);color:#fff}
 #progress{margin-top:12px;font-size:13px;color:var(--muted);text-align:center}
 </style></head>
-<body><nav style="display:flex;gap:16px;margin:10px 0 14px;font-size:14px"><a href="/" style="color:var(--accent);text-decoration:none">Переводчик</a><a href="/contacts" style="color:var(--accent);text-decoration:none">Контакты и оплата</a></nav><div class="wrap">{% block content %}{% endblock %}</div>
+<body><div class="wrap">{% block content %}{% endblock %}</div>
 {% block scripts %}{% endblock %}</body></html>"""
 
 _STUB_INDEX = """{% extends "base.html" %}
 {% block title %}Переводчик субтитров{% endblock %}
 {% block content %}
 <header><h1>Переводчик субтитров</h1><p>Сохранение тайм-кодов, стилей и качества</p></header>
+  <div style="text-align:center"><a class="pillbtn" href="/contacts">Контакты и оплата</a></div>
 {% if not unlimited %}
 <div class="card">
 {% if trials_left > 0 %}<span id="trialsLine">Бесплатно осталось: <b id="trialsCount" data-total="{{ free_trials_total }}">{{ trials_left }} из {{ free_trials_total }}</b></span>
@@ -201,6 +204,7 @@ _STUB_TRANSLATE = """{% extends "base.html" %}
 {% block title %}{{ page.title }}{% endblock %}
 {% block content %}
 <header><h1>{{ page.h1 }}</h1><p>{{ page.lead }}</p></header>
+  <div style="text-align:center"><a class="pillbtn" href="/contacts">Контакты и оплата</a></div>
 <div class="card"><p style="font-size:14px;color:var(--muted)">{{ page.intro }}</p></div>
 {% if not unlimited %}
 <div class="card">
@@ -304,6 +308,7 @@ async function downloadAsIs(){
 </script>{% endblock %}"""
 
 CONTACTS_PAGE = """{% extends "base.html" %}{% block content %}
+<div style="text-align:center"><a class="pillbtn" href="/">← Назад к переводчику</a></div>
 <header><h1>Контакты и оплата</h1><p>ЮKassa · ИНН · почта</p></header>
 <div class="card">
   <h2 style="font-size:17px;margin-bottom:12px">Реквизиты и контакты (ЮKassa)</h2>
@@ -319,7 +324,8 @@ CONTACTS_PAGE = """{% extends "base.html" %}{% block content %}
 
 _STUB_SUCCESS = """<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Оплата</title>
 <style>body{font-family:sans-serif;text-align:center;padding:40px}</style></head>
-<body><nav style="display:flex;gap:16px;margin:10px 0 14px;font-size:14px"><a href="/" style="color:var(--accent);text-decoration:none">Переводчик</a><a href="/contacts" style="color:var(--accent);text-decoration:none">Контакты и оплата</a></nav><h1>{% if unlimited %}Подписка активирована!{% else %}Оплата обрабатывается{% endif %}</h1>
+<body><h1>{% if unlimited %}Подписка активирована!{% else %}Оплата обрабатывается{% endif %}</h1>
+  <div style="text-align:center"><a class="pillbtn" href="/contacts">Контакты и оплата</a></div>
 <p><a href="/">Вернуться к переводчику</a></p></body></html>"""
 
 for _path, _content in [
