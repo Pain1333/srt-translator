@@ -344,6 +344,7 @@ if CLOUDRU_API_KEY:
         base_url=CLOUDRU_BASE_URL,
         timeout=45.0,
     )
+    log.info("GigaChat client: model=%s url=%s", GIGACHAT_MODEL, CLOUDRU_BASE_URL)
 
 _gigachat_ok = True   # проба связи с cloud.ru при старте; False -> движок отключается в /start
 
@@ -373,7 +374,7 @@ async def _probe_gigachat() -> None:
             timeout=15.0,
         )
         _gigachat_ok = True
-        log.info("GigaChat probe: OK")
+        log.info("GigaChat probe: OK (model=%s)", GIGACHAT_MODEL)
     except Exception as e:
         _gigachat_ok = False
         log.warning("GigaChat probe FAILED (%s) — сеть до %s из этого окружения, возможно, недоступна; YandexGPT работает", e, CLOUDRU_BASE_URL)
@@ -585,6 +586,7 @@ async def translate_yandexgpt(text: str, target_lang: str, glossary: Optional[Di
         rules = "\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
         glossary_block = f"\n\nОБЯЗАТЕЛЬНЫЙ ГЛОССАРИЙ:\n{rules}"
     model_uri = f"gpt://{YC_FOLDER_ID}/{YC_MODEL}"
+    _force_ru = False
     system_prompt = f"Ты профессиональный переводчик субтитров на {LANGUAGES.get(target_lang, target_lang)}. Сохраняй стиль, имена, термины. Верни только перевод без пояснений.{glossary_block}"
     async with _yandex_sem:
         try:
@@ -639,7 +641,7 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str,
     model_uri = f"gpt://{YC_FOLDER_ID}/{YC_MODEL}"
     system_prompt = (
         f"Ты профессиональный переводчик субтитров на {LANGUAGES.get(target_lang, target_lang)}. "
-        f"Верни строго пронумерованные строки «1. <текст>», без пояснений."
+        f"Верни строго пронумерованные строки «1. <текст>», без пояснений. Английские и прочие не-русские строки обязательно переведи на указанный язык; уже переведённые на целевой язык верни без изменений."
     )
     prompt = f"{ctx_block}{glossary_block}\n{numbered}"
     for attempt in range(retries + 1):
@@ -654,14 +656,17 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str,
                     temperature=0.3, max_tokens=2500,
                 )
                 content = resp.choices[0].message.content
-                out = []
-                for line in content.splitlines():
-                    m = re.match(r"^\s*\d+\.\s*(.+)$", line)
-                    if m: out.append(m.group(1).strip())
-                if len(out) == len(_d_work):
+                out = _parse_numbered_lines(content, len(_d_work))
+                if out is not None:
+                    _noop_pct = sum(1 for a, b in zip(_d_work, out) if a.strip() == b.strip()) / max(1, len(_d_work))
+                    if _noop_pct > 0.85 and attempt < retries:
+                        log.warning("YandexGPT batch: модель вернула исходник (%d%%), ретрай с принудительным промптом", round(_noop_pct * 100))
+                        _force_ru = True
+                        continue
                     _breaker_yandex.record_success()
                     _d_tr = dict(zip(_d_work, out))
                     return [t if _d_pos[i] in (-1, -3) else _d_tr.get(_d_pos[i], t) for i, t in enumerate(texts)]
+                log.warning("YandexGPT batch: %d/%d (attempt %d)", len(out) if out else 0, len(_d_work), attempt + 1)
                 log.warning("YandexGPT batch: %d/%d (attempt %d)", len(out), len(_d_work), attempt + 1)
             except Exception as e:
                 _breaker_yandex.record_failure()
@@ -708,8 +713,10 @@ async def translate_gigachat_batch(texts: List[str], target_lang: str, context: 
         rules = "\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
         glossary_block = f"\n\nОБЯЗАТЕЛЬНЫЙ ГЛОССАРИЙ:\n{rules}\n"
     numbered = "\n".join(f"{i+1}. {t}" for i, t in enumerate(_d_work))
-    prompt = f"{ctx_block}{glossary_block}\nПереведи реплики на язык «{LANGUAGES.get(target_lang, target_lang)}». Сохраняй стиль, имена, термины. Отвечай строго «1. <текст>» без пояснений.\n\n{numbered}"
+    _force_ru_g = False
     for attempt in range(retries + 1):
+        _g_force = " Английские и прочие не-русские строки ОБЯЗАТЕЛЬНО переведи на указанный язык. Уже переведённые на целевой язык строки верни без изменений." if _force_ru_g else ""
+        prompt = f"{ctx_block}{glossary_block}\nПереведи реплики на язык «{LANGUAGES.get(target_lang, target_lang)}». Сохраняй стиль, имена, термины. Английские и прочие не-русские строки обязательно переведи на указанный язык; уже переведённые на целевой язык верни без изменений.  Отвечай строго «1. <текст>» без пояснений.\n\n{numbered}"
         async with _giga_sem:
             try:
                 resp = await cloudru_client.chat.completions.create(
@@ -719,17 +726,21 @@ async def translate_gigachat_batch(texts: List[str], target_lang: str, context: 
                 )
                 content = resp.choices[0].message.content
                 out = []
-                for line in content.splitlines():
-                    m = re.match(r"^\s*\d+\.\s*(.+)$", line)
+                out = _parse_numbered_lines(content, len(_d_work))
+                if out is not None:
                     if m: out.append(m.group(1).strip())
-                if len(out) == len(_d_work):
+                if out is not None and len(out) == len(_d_work):
+                    _noop_pct = sum(1 for a, b in zip(_d_work, out) if a.strip() == b.strip()) / max(1, len(_d_work))
+                    if _noop_pct > 0.85 and attempt < retries:
+                        log.warning("Cloud.ru GigaChat: модель вернула исходник (%d%%), ретрай с принудительным промптом", round(_noop_pct * 100))
+                        _force_ru_g = True
+                        continue
                     _breaker_gigachat.record_success()
                     _d_tr = dict(zip(_d_work, out))
                     for _t2, _tr in zip(_d_work, out):
                         if _tr:
                             cache_set(_t2, "auto", target_lang, "gigachat", _tr)
-                    return [(t if _d_pos[i] == -3 else (_d_cache.get(t) if _d_pos[i] == -2 else (t if _d_pos[i] == -1 else _d_tr.get(_d_pos[i], t)))) for i, t in enumerate(texts)]
-                log.warning("Cloud.ru GigaChat: %d/%d (attempt %d)", len(out), len(_d_work), attempt + 1)
+                    return [(_d_cache.get(t) if _d_pos[i] == -2 else (t if _d_pos[i] == -1 else _d_tr.get(_d_pos[i], t))) for i, t in enumerate(texts)]
             except Exception as e:
                 _breaker_gigachat.record_failure()
                 log.warning("Cloud.ru GigaChat attempt %d failed: %s", attempt + 1, e)
@@ -830,6 +841,19 @@ def _mark_duplicates(rows: List[dict]) -> None:
         r["is_literal_dup"] = idx in s3
         r["duplicate"] = idx in (s1 | s2 | s3)
 
+
+
+def _parse_numbered_lines(text: str, expected: int) -> Optional[List[str]]:
+    """Разбирает ответ модели: нумерованные строки «1. …» / «1) …» / «1: …», либо простые строки подряд.
+    Возвращает None, если строк не сошлось с ожидаемым числом — вызывающий идёт на ретрай/фолбэк."""
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    out = []
+    for ln in lines:
+        m = re.match(r"^\s*(\d+)[\)\.\:\]\-]*\s*(.+)$", ln)
+        out.append(m.group(2).strip() if m else ln.strip())
+    if len(out) == expected:
+        return out
+    return None
 
 def auto_wrap(text: str, max_chars: int = 42, is_ass: bool = False) -> str:
     visible = BRACE_RE.sub("", text)
@@ -1217,6 +1241,7 @@ def retime_events(events: list) -> Tuple[int, Dict[int, Tuple[float, float]]]:
 
 async def translate_parsed(parsed, ext, target_lang, output_format, task, offset, grand_total, bilingual, glossary: Optional[Dict[str, str]]):
     engine = task.engine; max_chars = MAX_CHARS.get(ext, 42); rows = []; calls = 0
+    log.info("Batch start: task=%s engine=%s target=%s files=%d lines=%d", task_id, engine, target_lang, len(parsed_all), grand_total)
 
     if ext == LRC_EXT:
         originals = [item["text"] for item in parsed]
