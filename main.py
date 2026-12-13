@@ -337,6 +337,7 @@ if YC_API_KEY and YC_FOLDER_ID:
 # ---------- Cloud.ru (GigaChat, timeout 45s) ----------
 CLOUDRU_BASE_URL = os.getenv("CLOUDRU_BASE_URL", "https://foundation-models.api.cloud.ru/v1").rstrip("/")
 CLOUDRU_API_KEY = os.getenv("CLOUDRU_API_KEY", "")
+GIGACHAT_MODEL = os.getenv("GIGACHAT_MODEL", "GigaChat/GigaChat-4-708B-A41")  # fallback: модель, если переменная не задана
 cloudru_client = None
 if CLOUDRU_API_KEY:
     cloudru_client = AsyncOpenAI(
