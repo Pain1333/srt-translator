@@ -1242,7 +1242,7 @@ def retime_events(events: list) -> Tuple[int, Dict[int, Tuple[float, float]]]:
 
 async def translate_parsed(parsed, ext, target_lang, output_format, task, offset, grand_total, bilingual, glossary: Optional[Dict[str, str]]):
     engine = task.engine; max_chars = MAX_CHARS.get(ext, 42); rows = []; calls = 0
-    log.info("Batch start: task=%s engine=%s target=%s files=%d lines=%d", task_id, engine, target_lang, len(parsed_all), grand_total)
+    log.info("Batch start: engine=%s target=%s ext=%s", engine, target_lang, ext)
 
     if ext == LRC_EXT:
         originals = [item["text"] for item in parsed]
