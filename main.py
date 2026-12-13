@@ -129,46 +129,69 @@ _STUB_INDEX = """{% extends "base.html" %}
 </div>
 {% endblock %}
 {% block scripts %}<script>
-const form = document.getElementById('form');
-form.addEventListener('submit', async e => {
+const form = document.getElementById("form");
+const trialsEl = document.getElementById("trialsCount");
+const trialsLine = document.getElementById("trialsLine");
+const limitLine = document.getElementById("limitLine");
+function setTrials(n){ if(!trialsEl) return; const t = trialsEl.dataset.total || 0; const v = Math.max(0, Number(n) || 0); trialsEl.textContent = v + " из " + t; if(trialsLine && limitLine){ trialsLine.style.display = v > 0 ? "inline" : "none"; limitLine.style.display = v > 0 ? "none" : "inline"; } }
+function bindStream(es2){
+  es2.onmessage = async ev => {
+    const d = JSON.parse(ev.data);
+    if (d.trials_left !== undefined) setTrials(d.trials_left);
+    const p = document.getElementById("progress");
+    if (p) p.textContent = d.status + ": " + d.progress + "/" + d.total + (d.eta ? " ~" + d.eta : "");
+    if (d.status === "done") {
+      es2.close();
+      try { localStorage.removeItem("lastTaskId"); } catch(e){}
+      const pv = await fetch("/preview/" + (d.task_id || window.currentTaskId));
+      const data = await pv.json();
+      document.getElementById("previewCard").style.display = "block";
+      let html = data.rows.map(r => "<div style=\"padding:8px 0;border-bottom:1px solid #eee\"><small style=\"color:#999\">" + r.time + "</small><br><b>" + r.original + "</b><br>→ " + r.translated + (r.too_long ? " ⚠" : "") + (r.fallback ? " ⚡(fallback)" : "") + "</div>").join("");
+      if (data.rows_total > 200) html += "<div style=\"padding:10px;text-align:center;color:#999\">Показаны первые 200 из " + data.rows_total + "</div>";
+      document.getElementById("previewRows").innerHTML = html;
+      const b = document.getElementById("btn"); if (b) b.disabled = false;
+    }
+    if (d.status === "error") { es2.close(); alert("Ошибка: " + d.error); const b = document.getElementById("btn"); if (b) b.disabled = false; }
+  };
+  es2.onerror = () => {
+    const p = document.getElementById("progress");
+    if (p && !p.textContent.includes("переподключаюсь")) p.textContent += " [соединение прервано, переподключаюсь…]";
+  };
+}
+function startStream(id){
+  const es2 = new EventSource("/progress/" + id);
+  bindStream(es2);
+  return es2;
+}
+form.addEventListener("submit", async e => {
   e.preventDefault();
   const fd = new FormData(form);
-  if (!document.getElementById('bilingual').checked) fd.set('bilingual', '0');
-  const btn = document.getElementById('btn'); btn.disabled = true;
-  const trialsEl = document.getElementById('trialsCount'), trialsLine = document.getElementById('trialsLine'), limitLine = document.getElementById('limitLine');
-  function setTrials(n){ if(!trialsEl) return; const t = trialsEl.dataset.total||0; const v = Math.max(0, Number(n)||0); trialsEl.textContent = v + " из " + t; if(trialsLine&&limitLine){ trialsLine.style.display = v>0?"inline":"none"; limitLine.style.display = v>0?"none":"inline"; } }
-  setTrials(parseInt(trialsEl.textContent)||0);
-  const res = await fetch('/start', { method: 'POST', body: fd });
-  if (!res.ok) { const er = await res.json(); alert(er.detail?.message || 'Ошибка'); btn.disabled = false; return; }
+  if (!document.getElementById("bilingual").checked) fd.set("bilingual", "0");
+  const btn = document.getElementById("btn"); btn.disabled = true;
+  setTrials(parseInt(trialsEl.textContent) || 0);
+  const res = await fetch("/start", { method: "POST", body: fd });
+  if (!res.ok) { const er = await res.json(); alert(er.detail ? er.detail.message || "Ошибка" : "Ошибка"); btn.disabled = false; return; }
   const startJson = await res.json();
   window.currentTaskId = startJson.task_id;
   if (startJson.trials_left !== undefined) setTrials(startJson.trials_left);
-  const es = new EventSource(`/progress/${task_id}`);
-  es.onmessage = async ev => {
-    const d = JSON.parse(ev.data);
-    if (d.trials_left !== undefined) setTrials(d.trials_left);
-    document.getElementById('progress').textContent = `${d.status}: ${d.progress}/${d.total}${d.eta ? ' ~' + d.eta : ''}`;
-    if (d.status === 'done') {
-      es.close();
-      const pv = await fetch(`/preview/${task_id}`);
-      const data = await pv.json();
-      document.getElementById('previewCard').style.display = 'block';
-      let html = data.rows.map(r =>
-        `<div style="padding:8px 0;border-bottom:1px solid #eee"><small style="color:#999">${r.time}</small><br><b>${r.original}</b><br>→ ${r.translated}${r.too_long ? ' ⚠' : ''}${r.fallback ? ' ⚡(fallback)' : ''}</div>`
-      ).join('');
-      if (data.rows_total > 200) html += `<div style="padding:10px;text-align:center;color:#999">Показаны первые 200 из ${data.rows_total}</div>`;
-      document.getElementById('previewRows').innerHTML = html;
-      btn.disabled = false;
-    }
-    if (d.status === 'error') { es.close(); alert('Ошибка: ' + d.error); btn.disabled = false; }
-  };
-  es.onerror = () => { const p = document.getElementById('progress'); if (p) p.textContent += ' [соединение прервано, переподключаюсь…]'; };
+  try { localStorage.setItem("lastTaskId", startJson.task_id); } catch(e){}
+  startStream(startJson.task_id);
 });
-async function downloadAsIs() {
+(function resumeLastTask(){
+  var last = null;
+  try { last = localStorage.getItem("lastTaskId"); } catch(e){}
+  if (last) {
+  window.currentTaskId = last;
+    var p = document.getElementById("progress");
+    if (p) p.textContent = "Задача выполняется на сервере — подключаюсь и догоняю статус…";
+    startStream(last);
+  }
+})();
+async function downloadAsIs(){
   if (!window.currentTaskId) return;
-  const res = await fetch(`/download/${window.currentTaskId}`);
+  const res = await fetch("/download/" + window.currentTaskId);
   const blob = await res.blob();
-  const a = document.createElement('a');
+  const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.click();
 }
@@ -213,46 +236,68 @@ _STUB_TRANSLATE = """{% extends "base.html" %}
 </div>
 {% endblock %}
 {% block scripts %}<script>
-const form = document.getElementById('form');
-form.addEventListener('submit', async e => {
+const form = document.getElementById("form");
+const trialsEl = document.getElementById("trialsCount");
+const trialsLine = document.getElementById("trialsLine");
+const limitLine = document.getElementById("limitLine");
+function setTrials(n){ if(!trialsEl) return; const t = trialsEl.dataset.total || 0; const v = Math.max(0, Number(n) || 0); trialsEl.textContent = v + " из " + t; if(trialsLine && limitLine){ trialsLine.style.display = v > 0 ? "inline" : "none"; limitLine.style.display = v > 0 ? "none" : "inline"; } }
+function bindStream(es2){
+  es2.onmessage = async ev => {
+    const d = JSON.parse(ev.data);
+    if (d.trials_left !== undefined) setTrials(d.trials_left);
+    const p = document.getElementById("progress");
+    if (p) p.textContent = d.status + ": " + d.progress + "/" + d.total + (d.eta ? " ~" + d.eta : "");
+    if (d.status === "done") {
+      es2.close();
+      try { localStorage.removeItem("lastTaskId"); } catch(e){}
+      const pv = await fetch("/preview/" + (d.task_id || window.currentTaskId));
+      const data = await pv.json();
+      document.getElementById("previewCard").style.display = "block";
+      let html = data.rows.map(r => "<div style=\"padding:8px 0;border-bottom:1px solid #eee\"><small style=\"color:#999\">" + r.time + "</small><br><b>" + r.original + "</b><br>→ " + r.translated + (r.too_long ? " ⚠" : "") + (r.fallback ? " ⚡(fallback)" : "") + "</div>").join("");
+      if (data.rows_total > 200) html += "<div style=\"padding:10px;text-align:center;color:#999\">Показаны первые 200 из " + data.rows_total + "</div>";
+      document.getElementById("previewRows").innerHTML = html;
+      const b = document.getElementById("btn"); if (b) b.disabled = false;
+    }
+    if (d.status === "error") { es2.close(); alert("Ошибка: " + d.error); const b = document.getElementById("btn"); if (b) b.disabled = false; }
+  };
+  es2.onerror = () => {
+    const p = document.getElementById("progress");
+    if (p && !p.textContent.includes("переподключаюсь")) p.textContent += " [соединение прервано, переподключаюсь…]";
+  };
+}
+function startStream(id){
+  const es2 = new EventSource("/progress/" + id);
+  bindStream(es2);
+  return es2;
+}
+form.addEventListener("submit", async e => {
   e.preventDefault();
   const fd = new FormData(form);
-  if (!document.getElementById('bilingual').checked) fd.set('bilingual', '0');
-  const btn = document.getElementById('btn'); btn.disabled = true;
-  const trialsEl = document.getElementById('trialsCount'), trialsLine = document.getElementById('trialsLine'), limitLine = document.getElementById('limitLine');
-  function setTrials(n){ if(!trialsEl) return; const t = trialsEl.dataset.total||0; const v = Math.max(0, Number(n)||0); trialsEl.textContent = v + " из " + t; if(trialsLine&&limitLine){ trialsLine.style.display = v>0?"inline":"none"; limitLine.style.display = v>0?"none":"inline"; } }
-  setTrials(parseInt(trialsEl.textContent)||0);
-  const res = await fetch('/start', { method: 'POST', body: fd });
-  if (!res.ok) { const er = await res.json(); alert(er.detail?.message || 'Ошибка'); btn.disabled = false; return; }
+  if (!document.getElementById("bilingual").checked) fd.set("bilingual", "0");
+  const btn = document.getElementById("btn"); btn.disabled = true;
+  setTrials(parseInt(trialsEl.textContent) || 0);
+  const res = await fetch("/start", { method: "POST", body: fd });
+  if (!res.ok) { const er = await res.json(); alert(er.detail ? er.detail.message || "Ошибка" : "Ошибка"); btn.disabled = false; return; }
   const startJson = await res.json();
   window.currentTaskId = startJson.task_id;
   if (startJson.trials_left !== undefined) setTrials(startJson.trials_left);
-  const es = new EventSource(`/progress/${task_id}`);
-  es.onmessage = async ev => {
-    const d = JSON.parse(ev.data);
-    if (d.trials_left !== undefined) setTrials(d.trials_left);
-    document.getElementById('progress').textContent = `${d.status}: ${d.progress}/${d.total}${d.eta ? ' ~' + d.eta : ''}`;
-    if (d.status === 'done') {
-      es.close();
-      const pv = await fetch(`/preview/${task_id}`);
-      const data = await pv.json();
-      document.getElementById('previewCard').style.display = 'block';
-      let html = data.rows.map(r =>
-        `<div style="padding:8px 0;border-bottom:1px solid #eee"><small style="color:#999">${r.time}</small><br><b>${r.original}</b><br>→ ${r.translated}${r.too_long ? ' ⚠' : ''}${r.fallback ? ' ⚡(fallback)' : ''}</div>`
-      ).join('');
-      if (data.rows_total > 200) html += `<div style="padding:10px;text-align:center;color:#999">Показаны первые 200 из ${data.rows_total}</div>`;
-      document.getElementById('previewRows').innerHTML = html;
-      btn.disabled = false;
-    }
-    if (d.status === 'error') { es.close(); alert('Ошибка: ' + d.error); btn.disabled = false; }
-  };
-  es.onerror = () => { const p = document.getElementById('progress'); if (p) p.textContent += ' [соединение прервано, переподключаюсь…]'; };
+  try { localStorage.setItem("lastTaskId", startJson.task_id); } catch(e){}
+  startStream(startJson.task_id);
 });
-async function downloadAsIs() {
+(function resumeLastTask(){
+  var last = null;
+  try { last = localStorage.getItem("lastTaskId"); } catch(e){}
+  if (last) {
+    var p = document.getElementById("progress");
+    if (p) p.textContent = "Задача выполняется на сервере — подключаюсь и догоняю статус…";
+    startStream(last);
+  }
+})();
+async function downloadAsIs(){
   if (!window.currentTaskId) return;
-  const res = await fetch(`/download/${window.currentTaskId}`);
+  const res = await fetch("/download/" + window.currentTaskId);
   const blob = await res.blob();
-  const a = document.createElement('a');
+  const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.click();
 }
