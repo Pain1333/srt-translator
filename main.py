@@ -76,8 +76,10 @@ _STUB_INDEX = """{% extends "base.html" %}
 <header><h1>Переводчик субтитров</h1><p>Сохранение тайм-кодов, стилей и качества</p></header>
 {% if not unlimited %}
 <div class="card">
-{% if trials_left > 0 %}Бесплатно осталось: <b>{{ trials_left }} из {{ free_trials_total }}</b>
-{% else %}<b>Лимит исчерпан.</b>{% if payments_enabled %}<button id="payBtn">Подписка 30 дней — 299 ₽</button>{% endif %}{% endif %}
+{% if trials_left > 0 %}<span id="trialsLine">Бесплатно осталось: <b id="trialsCount" data-total="{{ free_trials_total }}">{{ trials_left }} из {{ free_trials_total }}</b></span>
+<span id="limitLine" style="display:none"><b>Лимит исчерпан.</b><div id="subPerks" style="font-size:12px;color:var(--muted);margin:10px 0;line-height:1.55">299 ₽ — 30 дней без лимита: все форматы (SRT, ASS/SSA со стилями, VTT, SUB, LRC с миллисекундами), тайм-коды и авто-правка длинных строк (42 символа, LRC — 80), ретайминг по CPS, 3 движка (YandexGPT, GigaChat, Гибрид) + двуязычные субтитры, глоссарий до 10 терминов, предпросмотр с QC-подсветкой (CPS, дубликаты, сбои движка) и отчёт качества, до 5 файлов за раз (20 МБ, до 3000 строк) и zip-архив, видео/аудио → распознавание речи → перевод, авто-кодировки в UTF-8, кэш переводов 60 дней.</div>{% if payments_enabled %}<button id="payBtn">Подписка 30 дней — 299 ₽</button>{% endif %}</span>
+{% else %}<span id="trialsLine" style="display:none">Бесплатно осталось: <b id="trialsCount" data-total="{{ free_trials_total }}">0 из {{ free_trials_total }}</b></span>
+<span id="limitLine"><b>Лимит исчерпан.</b><div id="subPerks" style="font-size:12px;color:var(--muted);margin:10px 0;line-height:1.55">299 ₽ — 30 дней без лимита: все форматы (SRT, ASS/SSA со стилями, VTT, SUB, LRC с миллисекундами), тайм-коды и авто-правка длинных строк (42 символа, LRC — 80), ретайминг по CPS, 3 движка (YandexGPT, GigaChat, Гибрид) + двуязычные субтитры, глоссарий до 10 терминов, предпросмотр с QC-подсветкой (CPS, дубликаты, сбои движка) и отчёт качества, до 5 файлов за раз (20 МБ, до 3000 строк) и zip-архив, видео/аудио → распознавание речи → перевод, авто-кодировки в UTF-8, кэш переводов 60 дней.</div>{% if payments_enabled %}<button id="payBtn">Подписка 30 дней — 299 ₽</button>{% endif %}</span>{% endif %}
 </div>{% endif %}
 <div class="card">
 <form id="form" enctype="multipart/form-data">
@@ -114,13 +116,18 @@ form.addEventListener('submit', async e => {
   const fd = new FormData(form);
   if (!document.getElementById('bilingual').checked) fd.set('bilingual', '0');
   const btn = document.getElementById('btn'); btn.disabled = true;
+  const trialsEl = document.getElementById('trialsCount'), trialsLine = document.getElementById('trialsLine'), limitLine = document.getElementById('limitLine');
+  function setTrials(n){ if(!trialsEl) return; const t = trialsEl.dataset.total||0; const v = Math.max(0, Number(n)||0); trialsEl.textContent = v + " из " + t; if(trialsLine&&limitLine){ trialsLine.style.display = v>0?"inline":"none"; limitLine.style.display = v>0?"none":"inline"; } }
+  setTrials(parseInt(trialsEl.textContent)||0);
   const res = await fetch('/start', { method: 'POST', body: fd });
   if (!res.ok) { const er = await res.json(); alert(er.detail?.message || 'Ошибка'); btn.disabled = false; return; }
-  const { task_id } = await res.json();
-  window.currentTaskId = task_id;
+  const startJson = await res.json();
+  window.currentTaskId = startJson.task_id;
+  if (startJson.trials_left !== undefined) setTrials(startJson.trials_left);
   const es = new EventSource(`/progress/${task_id}`);
   es.onmessage = async ev => {
     const d = JSON.parse(ev.data);
+    if (d.trials_left !== undefined) setTrials(d.trials_left);
     document.getElementById('progress').textContent = `${d.status}: ${d.progress}/${d.total}${d.eta ? ' ~' + d.eta : ''}`;
     if (d.status === 'done') {
       es.close();
@@ -192,13 +199,18 @@ form.addEventListener('submit', async e => {
   const fd = new FormData(form);
   if (!document.getElementById('bilingual').checked) fd.set('bilingual', '0');
   const btn = document.getElementById('btn'); btn.disabled = true;
+  const trialsEl = document.getElementById('trialsCount'), trialsLine = document.getElementById('trialsLine'), limitLine = document.getElementById('limitLine');
+  function setTrials(n){ if(!trialsEl) return; const t = trialsEl.dataset.total||0; const v = Math.max(0, Number(n)||0); trialsEl.textContent = v + " из " + t; if(trialsLine&&limitLine){ trialsLine.style.display = v>0?"inline":"none"; limitLine.style.display = v>0?"none":"inline"; } }
+  setTrials(parseInt(trialsEl.textContent)||0);
   const res = await fetch('/start', { method: 'POST', body: fd });
   if (!res.ok) { const er = await res.json(); alert(er.detail?.message || 'Ошибка'); btn.disabled = false; return; }
-  const { task_id } = await res.json();
-  window.currentTaskId = task_id;
+  const startJson = await res.json();
+  window.currentTaskId = startJson.task_id;
+  if (startJson.trials_left !== undefined) setTrials(startJson.trials_left);
   const es = new EventSource(`/progress/${task_id}`);
   es.onmessage = async ev => {
     const d = JSON.parse(ev.data);
+    if (d.trials_left !== undefined) setTrials(d.trials_left);
     document.getElementById('progress').textContent = `${d.status}: ${d.progress}/${d.total}${d.eta ? ' ~' + d.eta : ''}`;
     if (d.status === 'done') {
       es.close();
@@ -302,6 +314,28 @@ if CLOUDRU_API_KEY:
         timeout=45.0,
     )
 
+_gigachat_ok = True   # проба связи с cloud.ru при старте; False -> движок отключается в /start
+
+async def _probe_gigachat() -> None:
+    global _gigachat_ok
+    if not cloudru_client:
+        _gigachat_ok = False
+        return
+    try:
+        await asyncio.wait_for(
+            cloudru_client.chat.completions.create(
+                model="GigaChat/GigaChat-4-708B-A41",
+                messages=[{"role": "user", "content": "ping"}],
+                max_tokens=1, temperature=0, timeout=12.0,
+            ),
+            timeout=15.0,
+        )
+        _gigachat_ok = True
+        log.info("GigaChat probe: OK")
+    except Exception as e:
+        _gigachat_ok = False
+        log.warning("GigaChat probe FAILED (%s) — движок GigaChat будет отключён в /start", e)
+
 # ---------- Лимиты ----------
 FREE_TRIALS = 3
 UNLIMITED_DAYS = 30
@@ -388,7 +422,7 @@ _breaker_hybrid = CircuitBreaker()
 async def lifespan(app: FastAPI):
     init_db()
     log.info("DB init. Yandex=%s, Giga=%s, Pay=%s", bool(yandexgpt_client), bool(cloudru_client), PAYMENTS_ENABLED)
-    tasks = [asyncio.create_task(_periodic_cache_cleanup()), asyncio.create_task(_cleanup_payment_locks())]
+    tasks = [asyncio.create_task(_periodic_cache_cleanup()), asyncio.create_task(_cleanup_payment_locks()), asyncio.create_task(_probe_gigachat())]
     try:
         yield
     finally:
@@ -428,6 +462,16 @@ def get_or_create_user(session_id: str) -> dict:
         row = conn.execute("SELECT * FROM users WHERE session_id = ?", (session_id,)).fetchone()
         return dict(row)
 
+
+def trials_left_for(sid: Optional[str]) -> Optional[int]:
+    if not sid:
+        return None
+    try:
+        if is_unlimited(sid):
+            return FREE_TRIALS
+        return max(0, FREE_TRIALS - get_or_create_user(sid)["free_trials_used"])
+    except Exception:
+        return None
 
 def is_unlimited(session_id: Optional[str]) -> bool:
     if not session_id: return False
@@ -788,6 +832,15 @@ def _ensure_td(val, fps=25.0):
     if isinstance(val, (int, float)): return timedelta(milliseconds=int(val))
     return val
 
+def _ev_to_ms(ev) -> None:
+    s, e = ev.start, ev.end
+    ev.start = int(s.total_seconds() * 1000) if isinstance(s, timedelta) else int(s)
+    ev.end = int(e.total_seconds() * 1000) if isinstance(e, timedelta) else int(e)
+
+def _subs_to_ms(subs):
+    for ev in subs: _ev_to_ms(ev)
+    return subs
+
 
 def _ts_to_ms(m, s, frac):
     if not frac: return (m*60+s)*1000
@@ -1026,7 +1079,7 @@ def parse_file_to_events(raw, name):
     if not events: raise ValueError(f"{name}: нет субтитров")
     if len(events) > MAX_INPUT_LINES: raise ValueError(f"{name}: >{MAX_INPUT_LINES} строк")
     # FIX: нормализуем start/end сразу, чтобы не было сюрпризов позже
-    for ev in events:
+    for ev in subs:
         ev.start = _ensure_td(ev.start)
         ev.end = _ensure_td(ev.end)
     return ext, subs, len(events), {"encoding": enc, "converted": converted}
@@ -1250,9 +1303,10 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
         out_subs = copy.deepcopy(subs)
         out_events = [e for e in out_subs if e.text.strip()]
         for i, ev in enumerate(out_events): ev.text = f"{rows[i]['original']}{sep}{rows[i]['translated']}"
+        out_subs = _subs_to_ms(out_subs)
         out = out_subs.to_string(format_=PYSUBS2_FORMATS[ext])
     else:
-        out = subs.to_string(format_=PYSUBS2_FORMATS[ext])
+        out = _subs_to_ms(subs).to_string(format_=PYSUBS2_FORMATS[ext])
 
     # FIX: применяем speakers к правильному объекту (bilingual или обычному)
     if ext == ".vtt" and speaker_map:
@@ -1260,7 +1314,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
     if ext in (".ass", ".ssa") and speaker_map:
         target_subs = out_subs if out_subs is not None else subs
         apply_speakers_to_ass(target_subs, speaker_map)
-        out = target_subs.to_string(format_=PYSUBS2_FORMATS[ext])
+        out = _subs_to_ms(target_subs).to_string(format_=PYSUBS2_FORMATS[ext])
 
     return out, rows, subs
 
@@ -1466,7 +1520,7 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
                     auto_terms = await asyncio.to_thread(extract_glossary_terms, pseudo_rows)
                     slots = GLOSSARY_MAX_TERMS - len(user_glossary)
                     terms_list = list(auto_terms.keys())[:slots] if slots > 0 else []
-                    if terms_list:
+                    if terms_list and yandexgpt_client:
                         task.message = f"Глоссарий: {len(terms_list)} терминов…"
                         log.info("Glossary: %d terms, %d chars (engine=%s)", len(terms_list), total_chars, engine)
                         try:
@@ -1661,6 +1715,7 @@ async def start(request: Request, response: Response,
     if engine not in ENGINES: raise HTTPException(400, detail={"message": "Неизвестный движок", "action": "reload"})
     if engine == "yandexgpt" and not yandexgpt_client: raise HTTPException(503, detail={"message": "YandexGPT не настроен", "action": "switch_engine"})
     if engine == "gigachat" and not cloudru_client: raise HTTPException(503, detail={"message": "GigaChat не настроен", "action": "switch_engine"})
+    if engine == "gigachat" and cloudru_client and not _gigachat_ok: raise HTTPException(503, detail={"message": "GigaChat не отвечает: сеть до foundation-models.api.cloud.ru недоступна. Выберите YandexGPT.", "action": "switch_engine"})
     if engine == "hybrid" and not (yandexgpt_client and cloudru_client): raise HTTPException(503, detail={"message": "Гибрид недоступен", "action": "switch_engine"})
     if not files: raise HTTPException(400, detail={"message": "Не выбрано ни одного файла", "action": "upload"})
     if len(files) > MAX_FILES_PER_REQUEST: raise HTTPException(400, detail={"message": f"Максимум {MAX_FILES_PER_REQUEST} файлов", "action": "split_files"})
@@ -1717,7 +1772,7 @@ async def start(request: Request, response: Response,
     if user_glossary: new_task.glossary = user_glossary
     TASKS[task_id] = new_task
     asyncio.create_task(translate_batch(task_id, files_data, target_lang, output_format, is_bilingual, engine))
-    return {"task_id": task_id, "status": "preparing", "message": "Разбираем файл…", "files_count": len(files_data), "total_size_mb": round(total_size / (1024 * 1024), 1)}
+    return {"task_id": task_id, "status": "preparing", "message": "Разбираем файл…", "files_count": len(files_data), "total_size_mb": round(total_size / (1024 * 1024), 1), "trials_left": trials_left_for(sid)}
 
 
 @app.post("/start-video")
@@ -1755,7 +1810,7 @@ async def start_video(request: Request, response: Response,
     new_task = Task(sid=sid); new_task.status = "preparing"; new_task.message = "Разбираем файл…"
     TASKS[task_id] = new_task
     asyncio.create_task(translate_batch(task_id, files_data, target_lang, output_format, bilingual in ("1", "true", "on"), engine))
-    return {"task_id": task_id, "source": "whisper", "info": info, "status": "preparing", "message": "Распознано, разбираем…"}
+    return {"task_id": task_id, "source": "whisper", "info": info, "status": "preparing", "message": "Распознано, разбираем…", "trials_left": trials_left_for(sid)}
 
 
 @app.get("/progress/{task_id}")
@@ -1765,12 +1820,14 @@ async def progress(task_id: str, sid: Optional[str] = Cookie(None)):
         last_sent = (-1, "", ""); last_push = 0.0
         while True:
             now = time.time()
-            cur = (task.progress, task.status, task.message)
+            trials_now = trials_left_for(sid)
+            cur = (task.progress, task.status, task.message, trials_now)
             should_send = (cur != last_sent) or (now - last_push > 3.0)
             if should_send:
                 last_sent = cur; last_push = now
                 payload = {"type": "update", "status": task.status, "progress": task.progress, "total": task.total,
-                           "message": task.message, "error": task.error, "eta": task.get_eta_smart(), "current_file": _current_file_name(task)}
+                           "message": task.message, "error": task.error, "eta": task.get_eta_smart(), "current_file": _current_file_name(task),
+                           "trials_left": trials_now}
                 yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
             if task.status in ("done", "error"): break
             await asyncio.sleep(0.5)
@@ -1889,6 +1946,7 @@ async def download_with_edits(task_id: str, request: Request, sid: Optional[str]
         for ev in events:
             ev.start = _ensure_td(ev.start)
             ev.end = _ensure_td(ev.end)
+            _ev_to_ms(ev)
         if task.output_format == "txt":
             out = "\n".join((f"{rows[i]['original']}\n{edits.get(str(i), rows[i]['translated'])}" if bilingual else edits.get(str(i), rows[i]['translated'])) for i in range(len(rows)))
         else: out = out_subs.to_string(format_=PYSUBS2_FORMATS[ext])
