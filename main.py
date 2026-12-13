@@ -87,12 +87,21 @@ button:disabled{opacity:.5;cursor:not-allowed}
 #progress{margin-top:12px;font-size:13px;color:var(--muted);text-align:center}
 </style></head>
 <body><div class="wrap">{% block content %}{% endblock %}</div>
+<div id="contacts" class="card" style="margin-top:18px;border-top:2px solid var(--accent)">
+  <h2 style="font-size:17px;margin-bottom:10px">Контакты и реквизиты для оплаты (ЮKassa)</h2>
+  <div style="font-size:14px;line-height:1.7">
+    <div><b>Почта:</b> <a href="mailto:Super-megapuper@yandex.ru" style="color:var(--accent)">Super-megapuper@yandex.ru</a></div>
+    <div><b>ИНН получателя:</b> <code style="font-family:monospace;background:#eef2f7;padding:2px 7px;border-radius:6px">246011631514</code></div>
+    <div style="color:var(--muted);font-size:12px;margin-top:8px">Оплата подписки — ЮKassa, 299 ₽ / 30 дней. Для чека: ИНН 246011631514. Вопросы по оплате — на почту выше.</div>
+  </div>
+</div>
 {% block scripts %}{% endblock %}</body></html>"""
 
 _STUB_INDEX = """{% extends "base.html" %}
 {% block title %}Переводчик субтитров{% endblock %}
 {% block content %}
 <header><h1>Переводчик субтитров</h1><p>Сохранение тайм-кодов, стилей и качества</p></header>
+  <p style="color:var(--accent);font-size:14px"><a href="#contacts" style="color:var(--accent);text-decoration:none">Контакты и оплата →</a></p>
 {% if not unlimited %}
 <div class="card">
 {% if trials_left > 0 %}<span id="trialsLine">Бесплатно осталось: <b id="trialsCount" data-total="{{ free_trials_total }}">{{ trials_left }} из {{ free_trials_total }}</b></span>
@@ -201,6 +210,7 @@ _STUB_TRANSLATE = """{% extends "base.html" %}
 {% block title %}{{ page.title }}{% endblock %}
 {% block content %}
 <header><h1>{{ page.h1 }}</h1><p>{{ page.lead }}</p></header>
+  <p style="color:var(--accent);font-size:14px"><a href="#contacts" style="color:var(--accent);text-decoration:none">Контакты и оплата →</a></p>
 <div class="card"><p style="font-size:14px;color:var(--muted)">{{ page.intro }}</p></div>
 {% if not unlimited %}
 <div class="card">
@@ -306,7 +316,15 @@ async function downloadAsIs(){
 _STUB_SUCCESS = """<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Оплата</title>
 <style>body{font-family:sans-serif;text-align:center;padding:40px}</style></head>
 <body><h1>{% if unlimited %}Подписка активирована!{% else %}Оплата обрабатывается{% endif %}</h1>
-<p><a href="/">Вернуться к переводчику</a></p></body></html>"""
+<p><a href="/">Вернуться к переводчику</a></p><div id="contacts" class="card" style="margin-top:18px;border-top:2px solid var(--accent)">
+  <h2 style="font-size:17px;margin-bottom:10px">Контакты и реквизиты для оплаты (ЮKassa)</h2>
+  <div style="font-size:14px;line-height:1.7">
+    <div><b>Почта:</b> <a href="mailto:Super-megapuper@yandex.ru" style="color:var(--accent)">Super-megapuper@yandex.ru</a></div>
+    <div><b>ИНН получателя:</b> <code style="font-family:monospace;background:#eef2f7;padding:2px 7px;border-radius:6px">246011631514</code></div>
+    <div style="color:var(--muted);font-size:12px;margin-top:8px">Оплата подписки — ЮKassa, 299 ₽ / 30 дней. Для чека: ИНН 246011631514. Вопросы по оплате — на почту выше.</div>
+  </div>
+</div>
+</body></html>"""
 
 for _path, _content in [
     ("templates/base.html", _STUB_BASE),
