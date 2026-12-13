@@ -892,6 +892,9 @@ def extract_glossary_terms(rows: List[dict]) -> Dict[str, int]:
 
 
 # ---------- Utils ----------
+def _strip_n(s):
+    return s.replace(r"\N", " ") if isinstance(s, str) else s
+
 def strip_ass_tags(t): return ASS_TAG_RE.sub("", t)
 def count_ass_tags(t): return len(ASS_TAG_RE.findall(t))
 
@@ -1217,7 +1220,7 @@ def retime_events(events: list) -> Tuple[int, Dict[int, Tuple[float, float]]]:
     sorted_events = sorted(events, key=lambda e: e.start)
     retimed = 0; info: Dict[int, Tuple[float, float]] = {}
     for i, ev in enumerate(sorted_events):
-        clean = strip_ass_tags(ev.text)
+        clean = strip_ass_tags(_strip_n(ev.text))
         if len(clean) < 5: continue
         dur_s = (ev.end - ev.start).total_seconds()
         if dur_s <= 0: continue
@@ -1245,13 +1248,13 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
     log.info("Batch start: engine=%s target=%s ext=%s", engine, target_lang, ext)
 
     if ext == LRC_EXT:
-        originals = [item["text"] for item in parsed]
+        originals = [_strip_n(item["text"]) for item in parsed]
         if engine == "gigachat":
             for b_start in range(0, len(parsed), GIGACHAT_BATCH_SIZE):
                 if task.cancelled: raise TaskCancelled()
                 if calls >= MAX_TRANSLATE_CALLS_PER_FILE: raise ValueError(f"Файл превышает лимит строк ({MAX_TRANSLATE_CALLS_PER_FILE})")
                 batch = parsed[b_start:b_start+GIGACHAT_BATCH_SIZE]
-                texts = [item["text"] for item in batch]
+                texts = [_strip_n(item["text"]) for item in batch]
                 ctx = [item["text"] for item in parsed[max(0, b_start-GIGACHAT_CONTEXT):b_start]]
                 ctx += [item["text"] for item in parsed[b_start+len(batch):b_start+len(batch)+GIGACHAT_CONTEXT]]
                 translated = await asyncio.wait_for(translate_gigachat_batch(texts, target_lang, ctx, glossary), timeout=95.0)
@@ -1267,7 +1270,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
             for b_start in range(0, len(parsed), GIGACHAT_BATCH_SIZE):
                 if task.cancelled: raise TaskCancelled()
                 batch = parsed[b_start:b_start + GIGACHAT_BATCH_SIZE]
-                texts = [it["text"] for it in batch]
+                texts = [_strip_n(it["text"]) for it in batch]
                 ctx = [it["text"] for it in parsed[max(0, b_start - GIGACHAT_CONTEXT):b_start]]
 
                 if engine == "yandexgpt":
@@ -1278,7 +1281,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
 
                 for j, (it, tr) in enumerate(zip(batch, translated)):
                     it["_fallback"] = (tr == texts[j])
-                    it["text"] = tr
+                    it["text"] = _strip_n(tr) if ext not in (".ass", ".ssa") else tr
                     calls += 1
                     task.progress = offset + b_start + j + 1
                     task.total = grand_total
@@ -1339,7 +1342,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
             translated = await asyncio.wait_for(translate_gigachat_batch(protected_batch, target_lang, ctx_orig, glossary), timeout=95.0)
             for j, (ev, t, tr) in enumerate(zip(batch, tags_batch, translated)):
                 is_fallback = (tr == protected_batch[j])
-                ev.text = restore_tags(tr, t); ev._fallback = is_fallback
+                ev.text = _strip_n(restore_tags(tr, t)) if ext not in (".ass", ".ssa") else restore_tags(tr, t); ev._fallback = is_fallback
                 task.tags_after += count_ass_tags(ev.text); calls += 1
                 task.progress = offset + b_start + j + 1; task.total = grand_total
                 task.message = f"Переводим: {task.progress} из {task.total}"
@@ -1368,7 +1371,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
 
             for j, (ev, t, tr) in enumerate(zip(batch, tags_batch, translated)):
                 ev._fallback = (tr == protected_batch[j])
-                ev.text = restore_tags(tr, t)
+                ev.text = _strip_n(restore_tags(tr, t)) if ext not in (".ass", ".ssa") else restore_tags(tr, t)
                 task.tags_after += count_ass_tags(ev.text)
                 calls += 1
                 task.progress = offset + b_start + j + 1
@@ -1378,12 +1381,12 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
                 if task.cancelled: raise TaskCancelled()
 
     for ev in events:
-        clean = strip_ass_tags(ev.text)
+        clean = strip_ass_tags(_strip_n(ev.text))
         ev_start = _ensure_td(ev.start); ev_end = _ensure_td(ev.end)
         dur_ms = (ev_end - ev_start).total_seconds() * 1000
         cps = calculate_cps(clean, dur_ms)
         if cps > CPS_MAX and len(clean) > max_chars and ext in (".srt", ".vtt", ".ass", ".ssa"):
-            new_full = auto_wrap(ev.text, max_chars, is_ass=(ext in (".ass", ".ssa")))
+            new_full = auto_wrap(_strip_n(ev.text), max_chars, is_ass=(ext in (".ass", ".ssa")))
             if new_full != ev.text:
                 ev.text = new_full; task.auto_wrapped += 1
 
@@ -1394,7 +1397,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
     task.retimed += retimed_count
 
     for i, ev in enumerate(events):
-        translated_clean = strip_ass_tags(ev.text)
+        translated_clean = strip_ass_tags(_strip_n(ev.text))
         ev_start = _ensure_td(ev.start); ev_end = _ensure_td(ev.end)
         duration_ms = (ev_end - ev_start).total_seconds() * 1000
         cps = calculate_cps(translated_clean, duration_ms)
