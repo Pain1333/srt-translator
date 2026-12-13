@@ -347,6 +347,16 @@ if CLOUDRU_API_KEY:
 
 _gigachat_ok = True   # проба связи с cloud.ru при старте; False -> движок отключается в /start
 
+
+async def _keepalive_loop() -> None:
+    while True:
+        await asyncio.sleep(45)
+        try:
+            import urllib.request as _ur
+            await asyncio.to_thread(_ur.urlopen, BASE_URL + "/health", 3)
+        except Exception:
+            pass
+
 async def _probe_gigachat() -> None:
     global _gigachat_ok
     if not cloudru_client:
@@ -356,7 +366,7 @@ async def _probe_gigachat() -> None:
     try:
         await asyncio.wait_for(
             cloudru_client.chat.completions.create(
-                model="GigaChat/GigaChat-4-708B-A41",
+                model=GIGACHAT_MODEL,
                 messages=[{"role": "user", "content": "ping"}],
                 max_tokens=1, temperature=0, timeout=12.0,
             ),
@@ -386,7 +396,9 @@ MAX_TRANSLATE_CALLS_PER_FILE = 1500
 CACHE_TTL_DAYS = 60
 _PAYMENT_LOCK_TTL = 300
 GIGACHAT_BATCH_SIZE = 12   # увеличено (было 6)
-GIGACHAT_CONTEXT = 3
+GIGACHAT_MODEL = os.getenv("GIGACHAT_MODEL", "GigaChat/GigaChat-4-708B-A41")
+GIGACHAT_CONTEXT = int(os.getenv("GIGACHAT_CONTEXT", "3"))
+GIGACHAT_SORT = os.getenv("GIGACHAT_SORT", "price")
 GLOSSARY_MAX_TERMS = 10
 
 CPS_MAX = 20.0
@@ -427,7 +439,7 @@ limiter = Limiter(key_func=get_remote_address)
 TRANSLATE_SEM = asyncio.Semaphore(MAX_TRANSLATE_CONCURRENCY)
 _payment_locks: Dict[str, float] = {}
 _payment_lock_obj = asyncio.Lock()
-_giga_sem = asyncio.Semaphore(2)  # увеличено с 1 до 2
+_giga_sem = asyncio.Semaphore(4)  # 4 параллельных запроса — сеть медленная, параллелим
 _yandex_sem = asyncio.Semaphore(3)
 
 
@@ -454,7 +466,7 @@ _breaker_hybrid = CircuitBreaker()
 async def lifespan(app: FastAPI):
     init_db()
     log.info("DB init. Yandex=%s, Giga=%s, Pay=%s", bool(yandexgpt_client), bool(cloudru_client), PAYMENTS_ENABLED)
-    tasks = [asyncio.create_task(_periodic_cache_cleanup()), asyncio.create_task(_cleanup_payment_locks()), asyncio.create_task(_probe_gigachat())]
+    tasks = [asyncio.create_task(_periodic_cache_cleanup()), asyncio.create_task(_cleanup_payment_locks()), asyncio.create_task(_probe_gigachat()), asyncio.create_task(_keepalive_loop())]
     try:
         yield
     finally:
@@ -598,12 +610,32 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str,
     """Батчированный перевод YandexGPT — ×10–12 быстрее построчного."""
     if not yandexgpt_client or not texts:
         return texts
+    # дедуп: одинаковые строки переводим один раз
+    _d_uniq: List[str] = []
+    _d_pos: List[int] = []
+    _d_map: Dict[str, int] = {}
+    for _t in texts:
+        if not _t.strip():
+            _d_pos.append(-1)
+            continue
+        if not re.search(r"[A-Za-zА-Яа-яЁё]", _t):
+            _d_pos.append(-3)
+            continue
+        if _t in _d_map:
+            _d_pos.append(_d_map[_t])
+            continue
+        _d_map[_t] = len(_d_uniq)
+        _d_pos.append(len(_d_uniq))
+        _d_uniq.append(_t)
+    if not _d_uniq:
+        return list(texts)
+    _d_work = list(_d_uniq)
     ctx_block = "\n".join(f"[контекст] {c}" for c in (context or []) if c.strip())
     glossary_block = ""
     if glossary:
         rules = "\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
         glossary_block = f"\n\nГЛОССАРИЙ:\n{rules}\n"
-    numbered = "\n".join(f"{i+1}. {t}" for i, t in enumerate(texts))
+    numbered = "\n".join(f"{i+1}. {t}" for i, t in enumerate(_d_work))
     model_uri = f"gpt://{YC_FOLDER_ID}/{YC_MODEL}"
     system_prompt = (
         f"Ты профессиональный переводчик субтитров на {LANGUAGES.get(target_lang, target_lang)}. "
@@ -626,50 +658,83 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str,
                 for line in content.splitlines():
                     m = re.match(r"^\s*\d+\.\s*(.+)$", line)
                     if m: out.append(m.group(1).strip())
-                if len(out) == len(texts):
+                if len(out) == len(_d_work):
                     _breaker_yandex.record_success()
-                    return out
-                log.warning("YandexGPT batch: %d/%d (attempt %d)", len(out), len(texts), attempt + 1)
+                    _d_tr = dict(zip(_d_work, out))
+                    return [t if _d_pos[i] in (-1, -3) else _d_tr.get(_d_pos[i], t) for i, t in enumerate(texts)]
+                log.warning("YandexGPT batch: %d/%d (attempt %d)", len(out), len(_d_work), attempt + 1)
             except Exception as e:
                 _breaker_yandex.record_failure()
                 log.warning("YandexGPT batch attempt %d failed: %s", attempt + 1, e)
         if attempt < retries: await asyncio.sleep(1.0)
-    log.error("YandexGPT batch failed after %d attempts. Returning originals for %d lines.", retries + 1, len(texts))
+    log.error("YandexGPT batch failed after %d attempts. Returning originals for %d lines.", retries + 1, len(_d_work))
     return texts
 
 
 async def translate_gigachat_batch(texts: List[str], target_lang: str, context: List[str] = None, glossary: Optional[Dict[str, str]] = None, retries: int = 1) -> List[str]:
     if not cloudru_client or not texts: return texts
     if _breaker_gigachat.is_open(): return texts
+
+    # дедуп + кэш: одинаковые строки переводим один раз, кэш не гоняет сеть (60 дней)
+    _d_cache: Dict[str, str] = {}
+    _d_uniq: List[str] = []
+    _d_pos: List[int] = []
+    _d_map: Dict[str, int] = {}
+    for _t in texts:
+        if not _t.strip():
+            _d_pos.append(-1)
+            continue
+        if not re.search(r"[A-Za-zА-Яа-яЁё]", _t):
+            # цифр/символов без букв не переводим вообще — 0 вызовов сети
+            _d_pos.append(-3)
+            continue
+        _ck = cache_get(_t, "auto", target_lang, "gigachat")
+        if _ck is not None:
+            _d_cache[_t] = _ck
+            _d_pos.append(-2)
+            continue
+        if _t in _d_map:
+            _d_pos.append(_d_map[_t])
+            continue
+        _d_map[_t] = len(_d_uniq)
+        _d_pos.append(len(_d_uniq))
+        _d_uniq.append(_t)
+    if not _d_uniq:
+        return [_d_cache.get(t, t) for t in texts]
+    _d_work = list(_d_uniq)
     ctx_block = "\n".join(f"[контекст, не переводить] {c}" for c in (context or []) if c.strip())
     glossary_block = ""
     if glossary:
         rules = "\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
         glossary_block = f"\n\nОБЯЗАТЕЛЬНЫЙ ГЛОССАРИЙ:\n{rules}\n"
-    numbered = "\n".join(f"{i+1}. {t}" for i, t in enumerate(texts))
+    numbered = "\n".join(f"{i+1}. {t}" for i, t in enumerate(_d_work))
     prompt = f"{ctx_block}{glossary_block}\nПереведи реплики на язык «{LANGUAGES.get(target_lang, target_lang)}». Сохраняй стиль, имена, термины. Отвечай строго «1. <текст>» без пояснений.\n\n{numbered}"
     for attempt in range(retries + 1):
         async with _giga_sem:
             try:
                 resp = await cloudru_client.chat.completions.create(
-                    model="GigaChat/GigaChat-4-708B-A41",
+                    model=GIGACHAT_MODEL,
                     messages=[{"role": "system", "content": "Ты профессиональный переводчик субтитров."}, {"role": "user", "content": prompt}],
-                    temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": "price"}},
+                    temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}},
                 )
                 content = resp.choices[0].message.content
                 out = []
                 for line in content.splitlines():
                     m = re.match(r"^\s*\d+\.\s*(.+)$", line)
                     if m: out.append(m.group(1).strip())
-                if len(out) == len(texts):
+                if len(out) == len(_d_work):
                     _breaker_gigachat.record_success()
-                    return out
-                log.warning("Cloud.ru GigaChat: %d/%d (attempt %d)", len(out), len(texts), attempt + 1)
+                    _d_tr = dict(zip(_d_work, out))
+                    for _t2, _tr in zip(_d_work, out):
+                        if _tr:
+                            cache_set(_t2, "auto", target_lang, "gigachat", _tr)
+                    return [(t if _d_pos[i] == -3 else (_d_cache.get(t) if _d_pos[i] == -2 else (t if _d_pos[i] == -1 else _d_tr.get(_d_pos[i], t)))) for i, t in enumerate(texts)]
+                log.warning("Cloud.ru GigaChat: %d/%d (attempt %d)", len(out), len(_d_work), attempt + 1)
             except Exception as e:
                 _breaker_gigachat.record_failure()
                 log.warning("Cloud.ru GigaChat attempt %d failed: %s", attempt + 1, e)
         if attempt < retries: await asyncio.sleep(1.0)
-    log.error("GigaChat failed after %d attempts. Returning originals for %d lines.", retries + 1, len(texts))
+    log.error("GigaChat failed after %d attempts. Returning originals for %d lines.", retries + 1, len(_d_work))
     return texts
 
 
@@ -705,9 +770,9 @@ async def translate_hybrid(text: str, target_lang: str, context: Optional[List[s
     async with _giga_sem:
         try:
             resp = await cloudru_client.chat.completions.create(
-                model="GigaChat/GigaChat-4-708B-A41",
+                model=GIGACHAT_MODEL,
                 messages=[{"role": "system", "content": "Ты редактор субтитров."}, {"role": "user", "content": polish}],
-                temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": "price"}},
+                temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}},
             )
             polished = resp.choices[0].message.content.strip()
             out = polished or base
