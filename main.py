@@ -42,6 +42,25 @@ from yookassa import Payment, Configuration
 from database import init_db, get_db
 from media_processing import video_to_srt, VIDEO_EXTS, AUDIO_EXTS
 
+# ---------- .env файл (удобно с телефона: env-переменные в файле рядом с main.py) ----------
+def _load_dotenv_file(path=".env"):
+    try:
+        import os as _os
+        if not _os.path.exists(path):
+            return
+        with open(path, encoding="utf-8") as _f:
+            for _line in _f:
+                _line = _line.strip()
+                if not _line or _line.startswith("#") or "=" not in _line:
+                    continue
+                _k, _v = _line.split("=", 1)
+                _k, _v = _k.strip(), _v.strip().strip('"').strip("'")
+                if _k and _v and _os.environ.get(_k) in ("", None):
+                    _os.environ[_k] = _v
+    except Exception:
+        pass
+
+_load_dotenv_file()
 # ---------- Logging ----------
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 log = logging.getLogger("app")
@@ -143,6 +162,7 @@ form.addEventListener('submit', async e => {
     }
     if (d.status === 'error') { es.close(); alert('Ошибка: ' + d.error); btn.disabled = false; }
   };
+  es.onerror = () => { const p = document.getElementById('progress'); if (p) p.textContent += ' [соединение прервано, переподключаюсь…]'; };
 });
 async function downloadAsIs() {
   if (!window.currentTaskId) return;
@@ -226,6 +246,7 @@ form.addEventListener('submit', async e => {
     }
     if (d.status === 'error') { es.close(); alert('Ошибка: ' + d.error); btn.disabled = false; }
   };
+  es.onerror = () => { const p = document.getElementById('progress'); if (p) p.textContent += ' [соединение прервано, переподключаюсь…]'; };
 });
 async function downloadAsIs() {
   if (!window.currentTaskId) return;
@@ -296,12 +317,21 @@ if PAYMENTS_ENABLED:
 YC_API_KEY = os.getenv("YC_API_KEY", "")
 YC_FOLDER_ID = os.getenv("YC_FOLDER_ID", "")
 YC_MODEL = os.getenv("YC_MODEL", "yandexgpt-5.1")
+_yc_headers: Dict[str, str] = {}
+if YC_API_KEY.startswith("AQ"):
+    # API-ключ Яндекс Облака: авторизация заголовком Api-Key (не Bearer)
+    _yc_headers["Api-Key"] = YC_API_KEY
+    _yc_auth_key = "-"
+else:
+    # IAM-токен: авторизация Bearer (стандарт openai-клиента)
+    _yc_auth_key = YC_API_KEY
 yandexgpt_client = None
 if YC_API_KEY and YC_FOLDER_ID:
     yandexgpt_client = AsyncOpenAI(
-        api_key=YC_API_KEY,
+        api_key=_yc_auth_key,
         base_url="https://ai.api.cloud.yandex.net/v1",
         timeout=25.0,
+        default_headers=_yc_headers,
     )
 
 # ---------- Cloud.ru (GigaChat, timeout 120s) ----------
@@ -608,6 +638,7 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str,
 
 async def translate_gigachat_batch(texts: List[str], target_lang: str, context: List[str] = None, glossary: Optional[Dict[str, str]] = None, retries: int = 1) -> List[str]:
     if not cloudru_client or not texts: return texts
+    if _breaker_gigachat.is_open(): return texts
     ctx_block = "\n".join(f"[контекст, не переводить] {c}" for c in (context or []) if c.strip())
     glossary_block = ""
     if glossary:
@@ -1130,7 +1161,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
                 texts = [item["text"] for item in batch]
                 ctx = [item["text"] for item in parsed[max(0, b_start-GIGACHAT_CONTEXT):b_start]]
                 ctx += [item["text"] for item in parsed[b_start+len(batch):b_start+len(batch)+GIGACHAT_CONTEXT]]
-                translated = await translate_gigachat_batch(texts, target_lang, ctx, glossary)
+                translated = await asyncio.wait_for(translate_gigachat_batch(texts, target_lang, ctx, glossary), timeout=95.0)
                 for j, (item, tr) in enumerate(zip(batch, translated)):
                     is_fallback = (tr == texts[j])
                     item["text"] = tr; item["_fallback"] = is_fallback; calls += 1
@@ -1150,7 +1181,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
                     translated = await translate_yandexgpt_batch(texts, target_lang, ctx, glossary)
                 else:  # hybrid
                     base_batch = await translate_yandexgpt_batch(texts, target_lang, ctx, glossary)
-                    translated = await translate_gigachat_batch(base_batch, target_lang, ctx, glossary)
+                    translated = await asyncio.wait_for(translate_gigachat_batch(base_batch, target_lang, ctx, glossary), timeout=95.0)
 
                 for j, (it, tr) in enumerate(zip(batch, translated)):
                     it["_fallback"] = (tr == texts[j])
@@ -1212,7 +1243,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
                 protected_batch.append(p); tags_batch.append(t); task.tags_before += len(t)
             ctx_orig = [strip_ass_tags(events[i].text) for i in range(max(0, b_start-GIGACHAT_CONTEXT), b_start)]
             ctx_orig += [strip_ass_tags(events[i].text) for i in range(b_start+len(batch), min(len(events), b_start+len(batch)+GIGACHAT_CONTEXT))]
-            translated = await translate_gigachat_batch(protected_batch, target_lang, ctx_orig, glossary)
+            translated = await asyncio.wait_for(translate_gigachat_batch(protected_batch, target_lang, ctx_orig, glossary), timeout=95.0)
             for j, (ev, t, tr) in enumerate(zip(batch, tags_batch, translated)):
                 is_fallback = (tr == protected_batch[j])
                 ev.text = restore_tags(tr, t); ev._fallback = is_fallback
@@ -1817,9 +1848,12 @@ async def start_video(request: Request, response: Response,
 async def progress(task_id: str, sid: Optional[str] = Cookie(None)):
     task = _check_task(task_id, sid)
     async def stream():
-        last_sent = (-1, "", ""); last_push = 0.0
+        last_sent = (-1, "", ""); last_push = 0.0; last_ping = 0.0
         while True:
             now = time.time()
+            if now - last_ping >= 5.0:
+                yield ': ping\n\n'
+                last_ping = now
             trials_now = trials_left_for(sid)
             cur = (task.progress, task.status, task.message, trials_now)
             should_send = (cur != last_sent) or (now - last_push > 3.0)
