@@ -334,13 +334,14 @@ if YC_API_KEY and YC_FOLDER_ID:
         default_headers=_yc_headers,
     )
 
-# ---------- Cloud.ru (GigaChat, timeout 120s) ----------
+# ---------- Cloud.ru (GigaChat, timeout 45s) ----------
+CLOUDRU_BASE_URL = os.getenv("CLOUDRU_BASE_URL", "https://foundation-models.api.cloud.ru/v1").rstrip("/")
 CLOUDRU_API_KEY = os.getenv("CLOUDRU_API_KEY", "")
 cloudru_client = None
 if CLOUDRU_API_KEY:
     cloudru_client = AsyncOpenAI(
         api_key=CLOUDRU_API_KEY,
-        base_url="https://foundation-models.api.cloud.ru/v1",
+        base_url=CLOUDRU_BASE_URL,
         timeout=45.0,
     )
 
@@ -351,6 +352,7 @@ async def _probe_gigachat() -> None:
     if not cloudru_client:
         _gigachat_ok = False
         return
+    base = getattr(cloudru_client, "base_url", None) or CLOUDRU_BASE_URL
     try:
         await asyncio.wait_for(
             cloudru_client.chat.completions.create(
@@ -364,7 +366,7 @@ async def _probe_gigachat() -> None:
         log.info("GigaChat probe: OK")
     except Exception as e:
         _gigachat_ok = False
-        log.warning("GigaChat probe FAILED (%s) — движок GigaChat будет отключён в /start", e)
+        log.warning("GigaChat probe FAILED (%s) — сеть до %s из этого окружения, возможно, недоступна; YandexGPT работает", e, CLOUDRU_BASE_URL)
 
 # ---------- Лимиты ----------
 FREE_TRIALS = 3
@@ -1746,7 +1748,8 @@ async def start(request: Request, response: Response,
     if engine not in ENGINES: raise HTTPException(400, detail={"message": "Неизвестный движок", "action": "reload"})
     if engine == "yandexgpt" and not yandexgpt_client: raise HTTPException(503, detail={"message": "YandexGPT не настроен", "action": "switch_engine"})
     if engine == "gigachat" and not cloudru_client: raise HTTPException(503, detail={"message": "GigaChat не настроен", "action": "switch_engine"})
-    if engine == "gigachat" and cloudru_client and not _gigachat_ok: raise HTTPException(503, detail={"message": "GigaChat не отвечает: сеть до foundation-models.api.cloud.ru недоступна. Выберите YandexGPT.", "action": "switch_engine"})
+    if engine == "gigachat" and cloudru_client and not _gigachat_ok:
+        log.warning("GigaChat выбран, но проба сети при старте не прошла — пробуем перевод; строки при недоступной сети пометятся ⚡")
     if engine == "hybrid" and not (yandexgpt_client and cloudru_client): raise HTTPException(503, detail={"message": "Гибрид недоступен", "action": "switch_engine"})
     if not files: raise HTTPException(400, detail={"message": "Не выбрано ни одного файла", "action": "upload"})
     if len(files) > MAX_FILES_PER_REQUEST: raise HTTPException(400, detail={"message": f"Максимум {MAX_FILES_PER_REQUEST} файлов", "action": "split_files"})
