@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Информация{% endblock %}
+{% block content %}
+<header>
+  <h1>Информация</h1>
+  <p>Контактные данные владельца сервиса</p>
+</header>
+<div class="card">
+  <p style="margin-bottom:12px">
+    <strong>Email:</strong>
+    <a href="mailto:Super-megapuper@yandex.ru" style="color:var(--accent);word-break:break-all">Super-megapuper@yandex.ru</a>
+  </p>
+  <p><strong>ИНН:</strong> 246011631514</p>
+</div>
+{% endblock %}
