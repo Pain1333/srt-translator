@@ -1,16 +1,38 @@
 {% extends "base.html" %}
 {% block title %}Информация{% endblock %}
 {% block content %}
-<header>
-  <h1>Информация</h1>
-  <p>Контактные данные владельца сервиса</p>
-</header>
-<div class="card">
-  <p style="margin-bottom:12px">
-    <strong>Email:</strong>
-    <a href="mailto:Super-megapuper@yandex.ru" style="color:var(--accent);word-break:break-all">Super-megapuper@yandex.ru</a>
-  </p>
-  <p><strong>ИНН:</strong> 246011631514</p>
-<p><strong>Подписка 299 ₽ в месяц: не за «перевод текста», а за сохранённый монтажный файл — тайминги, теги, стили и лимит длины строки, которые без такого инструмента правятся вручную по полчаса на каждый ролик. Плюс распознавание речи по видео и звуку без отдельной расшифровки. Если субтитры — регулярная работа, а не разовая, подписка окупается на первом же файле, который не пришлось пересобирать руками.</p>
+<style>
+  .info-wrap {
+    max-width: 720px;          /* текст не растягивается на весь экран */
+    margin: 0 auto;
+    padding: 0 16px;           /* поля по краям на мобильном */
+    box-sizing: border-box;
+  }
+  .card {
+    overflow-wrap: break-word; /* длинные слова и email переносятся */
+    word-break: break-word;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  .card p {
+    max-width: 100%;           /* абзац не шире карточки */
+    overflow-wrap: break-word;
+  }
+</style>
+
+<div class="info-wrap">
+  <header>
+    <h1>Информация</h1>
+    <p>Контактные данные владельца сервиса</p>
+  </header>
+  <div class="card">
+    <p style="margin-bottom:12px">
+      <strong>Email:</strong>
+      <a href="mailto:Super-megapuper@yandex.ru" style="color:var(--accent)">Super-megapuper@yandex.ru</a>
+    </p>
+    <p><strong>ИНН:</strong> 246011631514</p>
+    <p><strong>Подписка 299 ₽ в месяц</strong> — не за «перевод текста», а за сохранённый монтажный файл: тайминги, теги, стили и лимит длины строки, которые без такого инструмента правятся вручную по полчаса на каждый ролик.</p>
+    <p>Плюс распознавание речи по видео и звуку без отдельной расшифровки. Если субтитры — регулярная работа, а не разовая, подписка окупается на первом же файле, который не пришлось пересобирать руками.</p>
+  </div>
 </div>
 {% endblock %}
