@@ -372,11 +372,11 @@ if PAYMENTS_ENABLED:
     Configuration.account_id = SHOP_ID
     Configuration.secret_key = SECRET_KEY
 
-YC_API_KEY = os.getenv("YC_API_KEY", "")
-YC_FOLDER_ID = os.getenv("YC_FOLDER_ID", "")
+YC_API_KEY = os.getenv("YC_API_KEY", "AQVN1ewghsNnpoRh3XFpsvFm0eKqyD6qEsA_5BkE")
+YC_FOLDER_ID = os.getenv("YC_FOLDER_ID", "b1gafo4c3bcgra3nl7c5")
 YC_MODEL = os.getenv("YC_MODEL", "aliceai-llm/latest")
 _yc_headers: Dict[str, str] = {}
-if YC_API_KEY.startswith("AQ"):
+if YC_API_KEY.startswith("b1gafo4c3bcgra3nl7c5"):
     _yc_headers["Api-Key"] = YC_API_KEY
     _yc_auth_key = "-"
 else:
