@@ -11,16 +11,12 @@
     display: flex; flex-direction: column; align-items: center; justify-content: center;
     text-align: center; padding: 40px 20px 20px; position: relative; max-width: 900px; margin: 0 auto;
   }
-  
-  /* ИСПРАВЛЕННЫЙ ЛОГОТИП (без скачков и вращений) */
   .hero-logo {
     width: 110px; height: 110px; margin-bottom: 24px; position: relative;
     animation: floatLogo 4s ease-in-out infinite;
     filter: drop-shadow(0 10px 25px rgba(59, 130, 246, 0.4));
   }
-  
   .hero-logo svg { width: 100%; height: 100%; }
-  
   .hero-text {
     font-family: 'Inter', -apple-system, sans-serif; display: flex; flex-direction: column;
     align-items: center; gap: 8px; margin: 0; line-height: 1.1;
@@ -38,11 +34,10 @@
     background-size: 300% auto; -webkit-background-clip: text; -webkit-text-fill-color: transparent;
     animation: textShimmer 4s linear infinite; margin-top: 4px; filter: drop-shadow(0 4px 12px rgba(139, 92, 246, 0.3));
   }
-
-  @keyframes floatLogo { 
-    0% { transform: translateY(0px); } 
-    50% { transform: translateY(-8px); } 
-    100% { transform: translateY(0px); } 
+  @keyframes floatLogo {
+    0% { transform: translateY(0px); }
+    50% { transform: translateY(-8px); }
+    100% { transform: translateY(0px); }
   }
   @keyframes textShimmer { 0% { background-position: 0% center; } 100% { background-position: 300% center; } }
 </style>
@@ -79,6 +74,35 @@
 </div>
 
 <!-- ========================================== -->
+<!-- КАТАЛОГ УСЛУГ И ЦЕНЫ (ВИДИМ ВСЕГДА)        -->
+<!-- ========================================== -->
+<div class="card" id="catalogCard">
+  <h3 style="font-size:16px;margin-bottom:12px;font-weight:700">📦 Услуги и цены</h3>
+  <div style="font-size:14px;line-height:1.55;margin-bottom:12px">
+    <p style="margin-bottom:8px">
+      <strong>Услуга:</strong> онлайн-перевод субтитров и текста (SRT, ASS/SSA, VTT, SUB, LRC), а также распознавание речи из видео и аудио с последующим переводом.
+    </p>
+    <p style="margin-bottom:6px;font-size:15px">
+      <strong>Тариф «Безлимит на 30 дней» — 299 ₽</strong>
+    </p>
+    <p style="font-size:12px;color:var(--muted)">
+      Фиксированная цена. Входит: до 5 файлов за раз, все форматы, сохранение стилей ASS/SSA, ретайминг CPS, 3 движка (YandexGPT, GigaChat, Гибрид), двуязычные субтитры, глоссарий до 10 терминов, предпросмотр с QC-подсветкой, QC-отчёт, видео/аудио → Whisper → перевод, авто-кодировки в UTF-8, кэш переводов 60 дней.
+    </p>
+  </div>
+
+  {% if unlimited %}
+    <div style="color:#10b981;font-weight:600;font-size:14px">✓ Подписка активна</div>
+  {% elif payments_enabled %}
+    <div id="emailBlock" style="margin-bottom:10px;">
+      <input type="email" id="payEmail" placeholder="Введите Email (для чека и доступа)" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:14px; text-align:center;">
+    </div>
+    <button id="payBtn" type="button" class="pay-btn">Оплатить подписку — 299 ₽</button>
+  {% else %}
+    <div style="font-size:12px;color:var(--muted)">Онлайн-оплата временно недоступна.</div>
+  {% endif %}
+</div>
+
+<!-- ========================================== -->
 <!-- ИСТОРИЯ ЗАДАЧ                              -->
 <!-- ========================================== -->
 <div id="historyCard" class="card" style="display:none">
@@ -87,20 +111,14 @@
 </div>
 
 <!-- ========================================== -->
-<!-- СЧЕТЧИК ПОПЫТОК И ОПЛАТА (С EMAIL)         -->
+<!-- СЧЕТЧИК ПОПЫТОК                            -->
 <!-- ========================================== -->
 {% if not unlimited %}
 <div class="trial-counter {% if trials_left == 1 %}low-trials{% endif %}">
   {% if trials_left > 0 %}
     Бесплатных попыток осталось: <strong>{{ trials_left }} из {{ free_trials_total }}</strong>
   {% else %}
-    <strong>Бесплатные попытки исчерпаны.</strong>
-    {% if payments_enabled %}
-      <div id="emailBlock" style="margin-top:12px; margin-bottom:10px;">
-        <input type="email" id="payEmail" placeholder="Введите Email (для чека и доступа)" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:14px; text-align:center;">
-      </div>
-      <button id="payBtn" type="button" class="pay-btn">Подписка на 30 дней — 299 ₽</button>
-    {% endif %}
+    <strong>Бесплатные попытки исчерпаны.</strong> Оформите подписку в блоке «Услуги и цены» выше.
   {% endif %}
 </div>
 {% endif %}
@@ -414,7 +432,7 @@
         const detail = e.detail;
         if (typeof detail === 'object' && detail?.action === 'pay') {
           const note = detail.note ? ` ${detail.note}` : '';
-          throw new Error(detail.message + note + ' Нажмите «Оформить подписку» вверху страницы.');
+          throw new Error(detail.message + note + ' Нажмите «Оплатить подписку» в блоке «Услуги и цены» вверху страницы.');
         }
         throw new Error(typeof detail === 'object' ? (detail?.message || 'Ошибка') : (detail || 'Ошибка'));
       }
@@ -429,7 +447,7 @@
       es.onmessage = async (ev) => {
         let d; try { d = JSON.parse(ev.data); } catch { return; }
         if (d.type && d.type !== "update") return;
-        
+
         if (d.status === 'glossary') {
           setIndeterminate(true);
           setProgress(0, d.message || 'Строим глоссарий…');
@@ -566,9 +584,8 @@
   function renderPreview(data) {
     previewCard.style.display = 'block';
     playerCard.style.display = 'block';
-    
-    // 4. Настройка плеера
-    playerSlider.max = data.rows.length - 1;
+
+    playerSlider.max = Math.max(0, data.rows.length - 1);
     playerSlider.value = 0;
     const updatePlayerText = (idx) => {
       const row = data.rows[idx];
@@ -708,14 +725,14 @@
     fd.append('target_lang', $('videoLang').value);
     fd.append('engine', document.querySelector('input[name="engine"]:checked')?.value || 'yandexgpt');
     $('videoStatus').textContent = 'Загружаем и распознаём (может занять минуту)…';
-    
+
     try {
       const res = await fetch('/start-video', { method: 'POST', body: fd, credentials: 'same-origin' });
       if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail?.message || e.detail || 'Ошибка'); }
       const { task_id, info } = await res.json();
       currentTaskId = task_id;
       $('videoStatus').textContent = info + ' — переводим…';
-      
+
       const es = new EventSource(`/progress/${task_id}`);
       es.onmessage = async (ev) => {
         let d; try { d = JSON.parse(ev.data); } catch { return; }
