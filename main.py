@@ -374,7 +374,7 @@ if PAYMENTS_ENABLED:
 
 YC_API_KEY = os.getenv("YC_API_KEY", "")
 YC_FOLDER_ID = os.getenv("YC_FOLDER_ID", "")
-YC_MODEL = os.getenv("YC_MODEL", "yandexgpt-5.1")
+YC_MODEL = os.getenv("YC_MODEL", "aliceai-llm/latest")
 _yc_headers: Dict[str, str] = {}
 if YC_API_KEY.startswith("AQ"):
     _yc_headers["Api-Key"] = YC_API_KEY
