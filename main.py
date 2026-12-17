@@ -701,7 +701,7 @@ async def translate_yandexgpt(text: str, target_lang: str, glossary: Optional[Di
             return out
     except Exception as e:
         status = getattr(e, "status_code", None)
-        if status in (401, 402, 403, 404):}
+        if status in (401, 402, 403, 404):
             _yandex_fatal_until = time.time() + 120.0
             log.error("YandexGPT auth/fatal error status=%s: %s", status, e)
         else:
