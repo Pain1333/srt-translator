@@ -3,9 +3,6 @@
 
 {% block content %}
 
-<!-- ========================================== -->
-<!-- НОВЫЙ ЛОГОТИП И СЛОГАН                     -->
-<!-- ========================================== -->
 <style>
   .hero-container {
     display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -40,6 +37,72 @@
     100% { transform: translateY(0px); }
   }
   @keyframes textShimmer { 0% { background-position: 0% center; } 100% { background-position: 300% center; } }
+
+  #previewCard { padding: 14px; }
+  .qc-toolbar {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 12px;
+  }
+  .qc-toolbar input[type="search"] {
+    flex: 1 1 180px; min-width: 150px; margin: 0; padding: 10px 12px; font-size: 16px;
+  }
+  .qc-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .qc-chip {
+    border: 1px solid var(--border); background: var(--bg); color: var(--text);
+    padding: 7px 11px; border-radius: 999px; font-size: 12px; cursor: pointer; font-weight: 600;
+  }
+  .qc-chip.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .qc-list { display: flex; flex-direction: column; gap: 10px; }
+  .qc-item {
+    border: 1px solid var(--border); border-radius: 12px; padding: 12px; background: var(--card);
+  }
+  .qc-item.row-cps-fast { border-color: #fca5a5; background: rgba(239,68,68,0.06); }
+  .qc-item.row-duplicate { border-color: #fcd34d; background: rgba(245,158,11,0.07); }
+  .qc-item.row-untranslated { border-color: #f9a8d4; background: rgba(236,72,153,0.06); }
+  .qc-item.row-fallback { border-color: #c4b5fd; background: rgba(139,92,246,0.07); }
+  .qc-item.row-edited { box-shadow: 0 0 0 2px rgba(37,99,235,0.25); }
+  .qc-meta {
+    display: flex; justify-content: space-between; gap: 8px; align-items: center;
+    font-size: 12px; color: var(--muted); margin-bottom: 6px; flex-wrap: wrap;
+  }
+  .qc-num { font-weight: 700; color: var(--text); }
+  .qc-orig {
+    font-size: 13px; color: var(--muted); line-height: 1.45; margin-bottom: 8px;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .qc-edit {
+    width: 100%; min-height: 64px; padding: 10px 12px; font-size: 16px; line-height: 1.45;
+    border: 1px solid var(--border); border-radius: 10px; background: #fff; color: var(--text);
+    font-family: inherit; resize: vertical; margin: 0;
+  }
+  .qc-flags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+  .qc-flag {
+    font-size: 11px; padding: 2px 7px; border-radius: 999px; font-weight: 600;
+    background: #eef2ff; color: #4338ca;
+  }
+  .qc-flag.fast { background: #fee2e2; color: #b91c1c; }
+  .qc-flag.slow { background: #e0f2fe; color: #0369a1; }
+  .qc-flag.dup { background: #fef3c7; color: #92400e; }
+  .qc-flag.untr { background: #fce7f3; color: #9d174d; }
+  .qc-flag.fb { background: #ede9fe; color: #5b21b6; }
+  .qc-flag.gloss { background: #d1fae5; color: #065f46; }
+  .qc-flag.edited { background: #dbeafe; color: #1d4ed8; }
+  .qc-warn { font-size: 11px; color: #b45309; margin-top: 6px; }
+  .qc-pager {
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    margin: 12px 0 4px; font-size: 13px; color: var(--muted);
+  }
+  .qc-pager button {
+    width: auto; margin: 0; padding: 8px 14px; font-size: 13px; border-radius: 10px;
+  }
+  .qc-actions {
+    position: sticky; bottom: 8px; z-index: 5; display: flex; gap: 8px; flex-wrap: wrap;
+    background: rgba(255,255,255,0.94); padding: 10px; border: 1px solid var(--border);
+    border-radius: 14px; margin-top: 12px; backdrop-filter: blur(6px);
+  }
+  .qc-actions button { flex: 1 1 140px; width: auto; margin: 0; }
+  .qc-top-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .qc-top-actions button { width: auto; margin: 0; padding: 8px 12px; font-size: 12px; }
+  .qc-hint { font-size: 12px; color: var(--muted); margin: 6px 0 10px; line-height: 1.45; }
 </style>
 
 <div class="hero-container">
@@ -63,19 +126,14 @@
   </h1>
 </div>
 
-<!-- ========================================== -->
-<!-- ПРЕИМУЩЕСТВА                               -->
-<!-- ========================================== -->
 <div class="benefits">
   <div class="benefit"><div class="benefit-icon">🎨</div><div class="benefit-body"><h3>Стили ASS/SSA сохраняются</h3><p>Теги защищены от перевода и проверяются после него.</p></div></div>
   <div class="benefit"><div class="benefit-icon">⏱️</div><div class="benefit-body"><h3>Retiming CPS</h3><p>Если перевод длинный — автоматически удлиняем тайминг.</p></div></div>
-  <div class="benefit"><div class="benefit-icon">📏</div><div class="benefit-body"><h3>Проверка длины</h3><p>Строки >42 символов подсвечиваются (Netflix).</p></div></div>
+  <div class="benefit"><div class="benefit-icon">📏</div><div class="benefit-body"><h3>Проверка длины</h3><p>Строки &gt;42 символов подсвечиваются (Netflix).</p></div></div>
   <div class="benefit"><div class="benefit-icon">🎬</div><div class="benefit-body"><h3>Видео и аудио</h3><p>MP4, MOV, MP3 → Whisper → SRT → перевод.</p></div></div>
 </div>
 
-<!-- ========================================== -->
-<!-- КАТАЛОГ УСЛУГ И ЦЕНЫ (ВИДИМ ВСЕГДА)        -->
-<!-- ========================================== -->
+<!-- КАТАЛОГ УСЛУГ И ЦЕНЫ -->
 <div class="card" id="catalogCard">
   <h3 style="font-size:16px;margin-bottom:12px;font-weight:700">📦 Услуги и цены</h3>
   <div style="font-size:14px;line-height:1.55;margin-bottom:12px">
@@ -94,7 +152,7 @@
     <div style="color:#10b981;font-weight:600;font-size:14px">✓ Подписка активна</div>
   {% elif payments_enabled %}
     <div id="emailBlock" style="margin-bottom:10px;">
-      <input type="email" id="payEmail" placeholder="Введите Email (для чека и доступа)" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:14px; text-align:center;">
+      <input type="email" id="payEmail" placeholder="Введите Email (для чека и доступа)" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:16px; text-align:center;">
     </div>
     <button id="payBtn" type="button" class="pay-btn">Оплатить подписку — 299 ₽</button>
   {% else %}
@@ -102,17 +160,11 @@
   {% endif %}
 </div>
 
-<!-- ========================================== -->
-<!-- ИСТОРИЯ ЗАДАЧ                              -->
-<!-- ========================================== -->
 <div id="historyCard" class="card" style="display:none">
   <h3 style="font-size:15px;margin-bottom:12px;font-weight:600">📁 Недавние задачи</h3>
   <div id="historyList" style="font-size:13px"></div>
 </div>
 
-<!-- ========================================== -->
-<!-- СЧЕТЧИК ПОПЫТОК                            -->
-<!-- ========================================== -->
 {% if not unlimited %}
 <div class="trial-counter {% if trials_left == 1 %}low-trials{% endif %}">
   {% if trials_left > 0 %}
@@ -123,9 +175,6 @@
 </div>
 {% endif %}
 
-<!-- ========================================== -->
-<!-- ОСНОВНАЯ ФОРМА ЗАГРУЗКИ                    -->
-<!-- ========================================== -->
 <form class="card" id="form" enctype="multipart/form-data">
   <label class="drop" id="drop">
     <strong>Выберите файлы субтитров</strong>
@@ -196,9 +245,6 @@
   </div>
 </form>
 
-<!-- ========================================== -->
-<!-- ВИДЕО / АУДИО                              -->
-<!-- ========================================== -->
 <div class="card">
   <h3 style="font-size:15px;margin-bottom:8px;font-weight:600">🎬 Видео или аудио → субтитры</h3>
   <p style="font-size:12px;color:var(--muted);margin-bottom:14px">Загрузите MP4, MOV, MKV, MP3 или WAV — распознаем речь через Whisper и переведём.</p>
@@ -214,9 +260,6 @@
   <div id="videoStatus" style="font-size:13px;color:var(--muted);margin-top:10px"></div>
 </div>
 
-<!-- ========================================== -->
-<!-- 4. ИМИТАЦИЯ ПЛЕЕРА                         -->
-<!-- ========================================== -->
 <div class="card" id="playerPreviewCard" style="display:none; text-align:center;">
   <h2 style="font-size:18px; margin-bottom:12px; text-align:left;">Имитация плеера</h2>
   <div style="background:#000; width:100%; aspect-ratio:16/9; border-radius:12px; position:relative; overflow:hidden; display:flex; align-items:flex-end; justify-content:center; padding-bottom:20px;">
@@ -226,34 +269,50 @@
   <div style="font-size:12px; color:var(--muted); margin-top:5px;">Потяните ползунок, чтобы проверить, как влезает текст</div>
 </div>
 
-<!-- ========================================== -->
-<!-- ПРЕДПРОСМОТР РЕЗУЛЬТАТА                    -->
-<!-- ========================================== -->
 <div class="card preview-card" id="previewCard" style="display:none">
   <div class="preview-head">
-    <h2>Предпросмотр перевода</h2>
+    <h2>Предпросмотр и правка</h2>
     <div class="preview-stats" id="previewStats"></div>
   </div>
-  <p class="preview-hint">Кликните по переводу, чтобы отредактировать. Красным — проблемы CPS, жёлтым — дубликаты, розовым — непереведённое.</p>
-  <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap">
+  <p class="qc-hint">Редактируйте перевод прямо в карточке. Правки сохраняются автоматически. Красная рамка — CPS/длина, жёлтая — дубликаты, розовая — непереведённое, фиолетовая — сбой движка.</p>
+
+  <div class="qc-top-actions">
     <button type="button" id="undoBtn" class="qc-btn" disabled>↶ Отменить</button>
     <button type="button" id="redoBtn" class="qc-btn" disabled>↷ Повторить</button>
+    <button type="button" id="nextProblemBtn" class="qc-btn">⚠ Следующая проблема</button>
     <button type="button" id="qcHtmlBtn" class="qc-btn">📊 QC в браузере</button>
     <button type="button" id="downloadOriginalBtn" class="qc-btn" style="display:none">📥 Скачать исходник</button>
   </div>
-  <div class="preview-table-wrap">
-    <table class="preview-table">
-      <thead><tr><th>#</th><th>Тайм-код</th><th>Оригинал</th><th>Перевод</th></tr></thead>
-      <tbody id="previewBody"></tbody>
-    </table>
+
+  <div class="qc-toolbar">
+    <input type="search" id="qcSearch" placeholder="Поиск по номеру, оригиналу или переводу…">
   </div>
-  <div class="preview-actions">
+
+  <div class="qc-chips" id="qcChips">
+    <button type="button" class="qc-chip active" data-filter="all">Все <span data-count="all"></span></button>
+    <button type="button" class="qc-chip" data-filter="issues">Проблемы <span data-count="issues"></span></button>
+    <button type="button" class="qc-chip" data-filter="untr">Не переведено / сбой <span data-count="untr"></span></button>
+    <button type="button" class="qc-chip" data-filter="cps">Длина / CPS <span data-count="cps"></span></button>
+    <button type="button" class="qc-chip" data-filter="dup">Дубли <span data-count="dup"></span></button>
+    <button type="button" class="qc-chip" data-filter="edited">Изменённые <span data-count="edited"></span></button>
+  </div>
+
+  <div id="qcList" class="qc-list"></div>
+
+  <div class="qc-pager">
+    <button type="button" id="qcPrev" class="btn-secondary" style="width:auto">← Назад</button>
+    <span id="qcPageInfo">—</span>
+    <button type="button" id="qcNext" class="btn-secondary" style="width:auto">Вперёд →</button>
+  </div>
+
+  <div class="qc-actions">
     <button type="button" id="downloadAsIs" class="btn-secondary">Скачать как есть</button>
     <button type="button" id="downloadWithEdits" class="btn-primary">Скачать с правками</button>
   </div>
+
   <div style="margin-top:12px;display:flex;gap:10px;align-items:center;font-size:13px;flex-wrap:wrap">
     <label for="timeShift" style="font-weight:500">Сдвиг таймингов:</label>
-    <input type="number" id="timeShift" value="0" step="100" min="-60000" max="60000" style="width:120px;padding:8px 10px;font-size:13px">
+    <input type="number" id="timeShift" value="0" step="100" min="-60000" max="60000" style="width:120px;padding:8px 10px;font-size:16px">
     <span style="color:var(--muted)">мс (отрицательное — раньше)</span>
   </div>
 </div>
@@ -265,25 +324,32 @@
   const MAX_SIZE = 5 * 1024 * 1024;
   const ALLOWED = /\.(srt|ass|ssa|vtt|sub|lrc)$/i;
   const HISTORY_KEY = 'subtitle_task_history_v1';
+  const PAGE_SIZE = 40;
 
   const $ = id => document.getElementById(id);
   const drop = $('drop'), fileInput = $('file'), fileList = $('fileList');
   const form = $('form'), btn = $('btn'), status = $('status');
   const progressWrap = $('progressWrap'), progressFill = $('progressFill'), progressText = $('progressText');
   const payBtn = $('payBtn'), cancelBtn = $('cancelBtn');
-  const previewCard = $('previewCard'), previewBody = $('previewBody'), previewStats = $('previewStats');
+  const previewCard = $('previewCard'), previewStats = $('previewStats');
+  const qcList = $('qcList'), qcSearch = $('qcSearch'), qcPrev = $('qcPrev'), qcNext = $('qcNext'), qcPageInfo = $('qcPageInfo');
   const downloadAsIs = $('downloadAsIs'), downloadWithEdits = $('downloadWithEdits');
-  const undoBtn = $('undoBtn'), redoBtn = $('redoBtn');
+  const undoBtn = $('undoBtn'), redoBtn = $('redoBtn'), nextProblemBtn = $('nextProblemBtn');
   const qcHtmlBtn = $('qcHtmlBtn'), downloadOriginalBtn = $('downloadOriginalBtn');
   const playerCard = $('playerPreviewCard'), playerText = $('playerSubtitleText'), playerSlider = $('playerSlider');
 
-  let selected = [], currentTaskId = null, currentPreview = null;
+  let selected = [];
+  let currentTaskId = null;
+  let currentPreview = null;
   let edits = {};
-  let editHistory = [], redoStack = [];
+  let editHistory = [];
+  let redoStack = [];
+  let filteredRows = [];
+  let currentFilter = 'all';
+  let currentSearch = '';
+  let currentPage = 0;
+  let currentProblemCursor = -1;
 
-  // ==========================================
-  // 2. СОХРАНЕНИЕ НАСТРОЕК
-  // ==========================================
   const setDefaults = () => {
     const saved = JSON.parse(localStorage.getItem('subsSettings') || '{}');
     if (saved.engine) {
@@ -307,7 +373,6 @@
   };
   form.addEventListener('change', saveSettings);
 
-  // === ВЫБОР ДВИЖКА ===
   document.querySelectorAll('.engine-option').forEach(opt => {
     if (opt.classList.contains('disabled')) return;
     opt.addEventListener('click', () => {
@@ -318,11 +383,10 @@
     });
   });
 
-  // === ФАЙЛЫ ===
   function renderList() {
     fileList.style.display = selected.length ? 'block' : 'none';
     fileList.innerHTML = selected.map((f, i) =>
-      `<div class="file-item"><span>${f.name} (${(f.size/1024).toFixed(1)} КБ)</span><span class="remove" data-i="${i}">✕</span></div>`
+      `<div class="file-item"><span>${escapeHtml(f.name)} (${(f.size/1024).toFixed(1)} КБ)</span><span class="remove" data-i="${i}">✕</span></div>`
     ).join('');
     fileList.querySelectorAll('.remove').forEach(el => {
       el.onclick = () => { selected.splice(+el.dataset.i, 1); renderList(); };
@@ -357,6 +421,10 @@
     progressFill.classList.toggle('indeterminate', on);
   }
 
+  function escapeHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
   async function downloadBlob(url, opts, forcedName) {
     const res = await fetch(url, opts);
     if (!res.ok) {
@@ -380,26 +448,21 @@
   function renderSkeleton() {
     previewCard.style.display = 'block';
     playerCard.style.display = 'none';
-    const skel = [];
-    for (let i = 0; i < 6; i++) {
-      skel.push(`<div class="skeleton-row">
-        <div class="skeleton-line" style="width:30px"></div>
-        <div class="skeleton-line" style="width:140px"></div>
-        <div class="skeleton-line" style="flex:1"></div>
-        <div class="skeleton-line" style="flex:1"></div>
-      </div>`);
-    }
-    previewBody.innerHTML = `<tr><td colspan="4" style="padding:16px">${skel.join('')}</td></tr>`;
+    qcList.innerHTML = Array.from({length: 5}).map(() => `
+      <div class="qc-item">
+        <div class="skeleton-line" style="width:40%;margin-bottom:8px"></div>
+        <div class="skeleton-line" style="width:80%;margin-bottom:8px"></div>
+        <div class="skeleton-line" style="width:100%;height:60px"></div>
+      </div>`).join('');
     previewStats.innerHTML = `<div class="skeleton-line" style="width:200px;display:inline-block"></div>`;
+    qcPageInfo.textContent = '—';
   }
 
-  // === ОТПРАВКА ФОРМЫ ===
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!selected.length) { setStatus('Выберите файлы', 'error'); return; }
-    previewBody.innerHTML = '';
-    edits = {}; editHistory = []; redoStack = [];
-    updateUndoRedoBtns();
+
+    resetQcState();
     btn.disabled = true;
     cancelBtn.style.display = 'inline-block';
     setStatus('');
@@ -432,12 +495,12 @@
         const detail = e.detail;
         if (typeof detail === 'object' && detail?.action === 'pay') {
           const note = detail.note ? ` ${detail.note}` : '';
-          throw new Error(detail.message + note + ' Нажмите «Оплатить подписку» в блоке «Услуги и цены» вверху страницы.');
+          throw new Error(detail.message + note + ' Нажмите «Оплатить подписку» в блоке «Услуги и цены».');
         }
         throw new Error(typeof detail === 'object' ? (detail?.message || 'Ошибка') : (detail || 'Ошибка'));
       }
       const data = await res.json();
-      const { task_id, status, message, files_count, total_size_mb } = data;
+      const { task_id, message, files_count, total_size_mb } = data;
       currentTaskId = task_id;
       const fileInfo = files_count ? ` · ${files_count} файл(ов), ${total_size_mb} МБ` : '';
       setProgress(0, `${message || 'Разбираем'}${fileInfo}`);
@@ -476,7 +539,11 @@
       };
       es.onerror = () => { es.close(); setStatus('Соединение потеряно', 'error'); cancelBtn.style.display = 'none'; btn.disabled = false; };
     } catch (err) {
-      setStatus('Ошибка: ' + err.message, 'error');
+      let msg = err.message || 'Ошибка';
+      if (msg.includes('Failed to fetch')) {
+        msg = 'Сервер перезапускается или перегружен. Подождите 10 секунд, обновите страницу и выберите YandexGPT.';
+      }
+      setStatus(msg, 'error');
       cancelBtn.style.display = 'none';
       btn.disabled = false;
     }
@@ -490,7 +557,6 @@
     } catch (e) { setStatus('Не удалось отменить', 'error'); }
   });
 
-  // === ИСТОРИЯ ===
   function saveTaskToHistory(taskId, filename) {
     try {
       let hist = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
@@ -510,7 +576,7 @@
       $('historyList').innerHTML = hist.map(h => {
         const d = new Date(h.date);
         const dt = d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-        return `<div style="padding:8px 0;border-bottom:1px solid var(--border)"><a href="/preview/${h.id}" style="color:var(--accent);text-decoration:none;font-weight:500" onclick="return openHistory(event, '${h.id}')">${h.filename}</a> <span style="color:var(--muted);font-size:11px;margin-left:6px">${dt}</span></div>`;
+        return `<div style="padding:8px 0;border-bottom:1px solid var(--border)"><a href="/preview/${h.id}" style="color:var(--accent);text-decoration:none;font-weight:500" onclick="return openHistory(event, '${h.id}')">${escapeHtml(h.filename)}</a> <span style="color:var(--muted);font-size:11px;margin-left:6px">${dt}</span></div>`;
       }).join('');
     } catch {}
   }
@@ -522,6 +588,7 @@
       if (!res.ok) throw new Error('Задача истекла');
       const data = await res.json();
       currentTaskId = taskId;
+      loadEditsForTask(taskId);
       renderPreview(data);
       window.scrollTo({ top: previewCard.offsetTop - 20, behavior: 'smooth' });
     } catch (e) { alert('Не удалось: ' + e.message); }
@@ -529,75 +596,304 @@
   };
   renderHistory();
 
-  // === ПРЕДПРОСМОТР ===
-  async function loadPreview(taskId) {
+  function editsKey(taskId) { return 'subtitle_edits_' + taskId; }
+
+  function loadEditsForTask(taskId) {
+    edits = {};
+    if (!taskId) return;
     try {
-      const res = await fetch(`/preview/${taskId}`);
-      if (!res.ok) throw new Error('Превью недоступно');
-      const data = await res.json();
-      currentPreview = data;
-      renderPreview(data);
-      setStatus('Перевод готов. Проверьте и отредактируйте.', 'success');
-    } catch (err) { setStatus('Превью: ' + err.message, 'error'); }
+      const raw = localStorage.getItem(editsKey(taskId));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') edits = parsed;
+      }
+    } catch {}
   }
 
-  function escapeHtml(s) {
-    return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  function saveEditsLocal() {
+    if (!currentTaskId) return;
+    try {
+      if (Object.keys(edits).length) localStorage.setItem(editsKey(currentTaskId), JSON.stringify(edits));
+      else localStorage.removeItem(editsKey(currentTaskId));
+    } catch {}
+  }
+
+  function resetQcState() {
+    edits = {};
+    editHistory = [];
+    redoStack = [];
+    filteredRows = [];
+    currentFilter = 'all';
+    currentSearch = '';
+    currentPage = 0;
+    currentProblemCursor = -1;
+    currentPreview = null;
+    if (qcSearch) qcSearch.value = '';
+    document.querySelectorAll('#qcChips .qc-chip').forEach(ch => {
+      ch.classList.toggle('active', ch.dataset.filter === 'all');
+    });
+    updateUndoRedoBtns();
+    if (qcList) qcList.innerHTML = '';
+  }
+
+  function isProblemRow(r) {
+    return !!(
+      r.too_long || r.untranslated || r.fallback || r.duplicate ||
+      r.is_literal_dup || r.is_consecutive_dup || r.is_translation_dup ||
+      r.cps_flag === 'fast' || r.cps_flag === 'slow' ||
+      (r.warnings && r.warnings.length)
+    );
+  }
+
+  function isUntranslatedRow(r) {
+    return !!(r.untranslated || r.fallback || r.is_literal_dup);
+  }
+
+  function isCpsRow(r) {
+    return !!(r.too_long || r.cps_flag === 'fast');
+  }
+
+  function isDupRow(r) {
+    return !!(r.duplicate || r.is_consecutive_dup || r.is_translation_dup);
+  }
+
+  function rowMatchesFilter(r) {
+    if (currentFilter === 'issues') return isProblemRow(r);
+    if (currentFilter === 'untr') return isUntranslatedRow(r);
+    if (currentFilter === 'cps') return isCpsRow(r);
+    if (currentFilter === 'dup') return isDupRow(r);
+    if (currentFilter === 'edited') return edits[r.index] !== undefined && edits[r.index] !== r.translated;
+    return true;
+  }
+
+  function rowMatchesSearch(r) {
+    if (!currentSearch) return true;
+    const s = currentSearch.toLowerCase();
+    return String(r.index + 1).includes(s) ||
+      (r.original || '').toLowerCase().includes(s) ||
+      (r.translated || '').toLowerCase().includes(s) ||
+      (edits[r.index] || '').toLowerCase().includes(s);
+  }
+
+  function updateChipCounts() {
+    const rows = currentPreview?.rows || [];
+    const counts = {
+      all: rows.length,
+      issues: rows.filter(isProblemRow).length,
+      untr: rows.filter(isUntranslatedRow).length,
+      cps: rows.filter(isCpsRow).length,
+      dup: rows.filter(isDupRow).length,
+      edited: rows.filter(r => edits[r.index] !== undefined && edits[r.index] !== r.translated).length,
+    };
+    document.querySelectorAll('#qcChips [data-count]').forEach(el => {
+      const k = el.dataset.count;
+      el.textContent = counts[k] ? `(${counts[k]})` : '';
+    });
+  }
+
+  function applyFilters(resetPage = true) {
+    const rows = currentPreview?.rows || [];
+    filteredRows = rows.filter(r => rowMatchesFilter(r) && rowMatchesSearch(r));
+    if (resetPage) currentPage = 0;
+    const maxPage = Math.max(0, Math.ceil(filteredRows.length / PAGE_SIZE) - 1);
+    if (currentPage > maxPage) currentPage = maxPage;
+    updateChipCounts();
+    renderQcList();
+  }
+
+  function autoGrow(el) {
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = Math.max(64, el.scrollHeight) + 'px';
+  }
+
+  function flagsHtml(r) {
+    const flags = [];
+    if (r.retimed) flags.push(`<span class="qc-flag fast">⚡ ${r.cps_before}→${r.cps_after}</span>`);
+    else if (r.cps_flag === 'fast') flags.push(`<span class="qc-flag fast">⚡ CPS ${r.cps}</span>`);
+    else if (r.cps_flag === 'slow') flags.push(`<span class="qc-flag slow">🐢 CPS ${r.cps}</span>`);
+    if (r.too_long) flags.push(`<span class="qc-flag fast">📏 ${r.max_line} симв.</span>`);
+    if (r.fallback) flags.push(`<span class="qc-flag fb">сбой движка</span>`);
+    if (r.is_literal_dup) flags.push(`<span class="qc-flag untr">не переведено</span>`);
+    if (r.is_consecutive_dup || r.is_translation_dup) flags.push(`<span class="qc-flag dup">дубль</span>`);
+    if (r.glossary_applied) flags.push(`<span class="qc-flag gloss">📖 глоссарий</span>`);
+    if (edits[r.index] !== undefined && edits[r.index] !== r.translated) flags.push(`<span class="qc-flag edited">✎ изменено</span>`);
+    return flags.join('');
+  }
+
+  function renderQcList() {
+    if (!currentPreview) return;
+    const total = filteredRows.length;
+    const start = currentPage * PAGE_SIZE;
+    const pageRows = filteredRows.slice(start, start + PAGE_SIZE);
+
+    qcPageInfo.textContent = total
+      ? `${start + 1}–${Math.min(start + PAGE_SIZE, total)} из ${total}`
+      : 'Ничего не найдено';
+
+    qcPrev.disabled = currentPage <= 0;
+    qcNext.disabled = (start + PAGE_SIZE) >= total;
+
+    if (!pageRows.length) {
+      qcList.innerHTML = `<div class="qc-item" style="color:var(--muted);font-size:14px">По этому фильтру строк нет.</div>`;
+      return;
+    }
+
+    qcList.innerHTML = pageRows.map(r => {
+      let cls = '';
+      if (r.cps_flag === 'fast' || r.too_long) cls = 'row-cps-fast';
+      else if (r.fallback) cls = 'row-fallback';
+      else if (r.untranslated || r.is_literal_dup) cls = 'row-untranslated';
+      else if (r.duplicate || r.is_consecutive_dup || r.is_translation_dup) cls = 'row-duplicate';
+      const editedVal = edits[r.index];
+      const val = editedVal !== undefined ? editedVal : r.translated;
+      if (editedVal !== undefined && editedVal !== r.translated) cls += ' row-edited';
+
+      const warnHtml = (r.warnings && r.warnings.length)
+        ? `<div class="qc-warn">${escapeHtml(r.warnings.join('; '))}</div>` : '';
+
+      return `<div class="qc-item ${cls}" data-idx="${r.index}">
+        <div class="qc-meta">
+          <span class="qc-num">#${r.index + 1}</span>
+          <span>${escapeHtml(r.time || '')}</span>
+        </div>
+        <div class="qc-orig">${escapeHtml(r.original || '')}</div>
+        <textarea class="qc-edit" data-idx="${r.index}" rows="2">${escapeHtml(val)}</textarea>
+        <div class="qc-flags">${flagsHtml(r)}</div>
+        ${warnHtml}
+      </div>`;
+    }).join('');
+
+    qcList.querySelectorAll('.qc-edit').forEach(el => {
+      autoGrow(el);
+      let prevVal = el.value;
+      el.addEventListener('focus', () => { prevVal = el.value; });
+      el.addEventListener('input', () => {
+        const idx = parseInt(el.dataset.idx, 10);
+        const row = currentPreview.rows.find(x => x.index === idx);
+        if (!row) return;
+        if (el.value === row.translated) delete edits[idx];
+        else edits[idx] = el.value;
+        saveEditsLocal();
+        autoGrow(el);
+
+        const card = el.closest('.qc-item');
+        if (card) {
+          card.classList.toggle('row-edited', edits[idx] !== undefined);
+          const oldFlag = card.querySelector('.qc-flag.edited');
+          if (edits[idx] !== undefined && !oldFlag) {
+            const flagsBox = card.querySelector('.qc-flags');
+            if (flagsBox) flagsBox.insertAdjacentHTML('beforeend', `<span class="qc-flag edited">✎ изменено</span>`);
+          } else if (edits[idx] === undefined && oldFlag) {
+            oldFlag.remove();
+          }
+        }
+        updateChipCounts();
+      });
+      el.addEventListener('blur', () => {
+        if (prevVal !== el.value) {
+          pushEdit(el.dataset.idx, prevVal, el.value);
+          prevVal = el.value;
+        }
+      });
+    });
   }
 
   function pushEdit(idx, oldVal, newVal) {
-    editHistory.push({ idx, oldVal, newVal });
-    if (editHistory.length > 50) editHistory.shift();
+    editHistory.push({ idx: String(idx), oldVal, newVal });
+    if (editHistory.length > 60) editHistory.shift();
     redoStack = [];
     updateUndoRedoBtns();
   }
+
   function updateUndoRedoBtns() {
     undoBtn.disabled = editHistory.length === 0;
     redoBtn.disabled = redoStack.length === 0;
   }
+
+  function setEditAndRefresh(idx, val) {
+    const row = currentPreview?.rows.find(x => x.index === +idx);
+    if (!row) return;
+    if (val === row.translated) delete edits[idx];
+    else edits[idx] = val;
+    saveEditsLocal();
+    const el = qcList.querySelector(`.qc-edit[data-idx="${idx}"]`);
+    if (el) {
+      el.value = val;
+      autoGrow(el);
+      const card = el.closest('.qc-item');
+      if (card) card.classList.toggle('row-edited', edits[idx] !== undefined);
+    }
+    updateChipCounts();
+  }
+
   undoBtn.addEventListener('click', () => {
     if (!editHistory.length) return;
     const e = editHistory.pop();
     redoStack.push(e);
-    applyEditToTextarea(e.idx, e.oldVal);
-    updateEditsFrom(e.idx, e.oldVal);
+    setEditAndRefresh(e.idx, e.oldVal);
     updateUndoRedoBtns();
   });
+
   redoBtn.addEventListener('click', () => {
     if (!redoStack.length) return;
     const e = redoStack.pop();
     editHistory.push(e);
-    applyEditToTextarea(e.idx, e.newVal);
-    updateEditsFrom(e.idx, e.newVal);
+    setEditAndRefresh(e.idx, e.newVal);
     updateUndoRedoBtns();
   });
-  function applyEditToTextarea(idx, val) {
-    const el = previewBody.querySelector(`.edit-area[data-idx="${idx}"]`);
-    if (el) el.value = val;
-  }
-  function updateEditsFrom(idx, val) {
-    const orig = currentPreview?.rows.find(x => x.index === +idx);
-    if (orig && val !== orig.translated) edits[idx] = val;
-    else delete edits[idx];
-  }
 
-  function renderPreview(data) {
-    previewCard.style.display = 'block';
-    playerCard.style.display = 'block';
+  qcSearch.addEventListener('input', () => {
+    currentSearch = qcSearch.value.trim();
+    applyFilters(true);
+  });
 
-    playerSlider.max = Math.max(0, data.rows.length - 1);
-    playerSlider.value = 0;
-    const updatePlayerText = (idx) => {
-      const row = data.rows[idx];
-      if (row) {
-        playerText.textContent = row.translated;
-        playerText.style.color = row.too_long ? '#ef4444' : '#ffffff';
-      }
-    };
-    playerSlider.oninput = (e) => updatePlayerText(parseInt(e.target.value));
-    updatePlayerText(0);
+  document.querySelectorAll('#qcChips .qc-chip').forEach(ch => {
+    ch.addEventListener('click', () => {
+      document.querySelectorAll('#qcChips .qc-chip').forEach(x => x.classList.remove('active'));
+      ch.classList.add('active');
+      currentFilter = ch.dataset.filter;
+      applyFilters(true);
+    });
+  });
 
-    const s = data.stats;
+  qcPrev.addEventListener('click', () => {
+    if (currentPage > 0) { currentPage--; renderQcList(); }
+  });
+  qcNext.addEventListener('click', () => {
+    if ((currentPage + 1) * PAGE_SIZE < filteredRows.length) { currentPage++; renderQcList(); }
+  });
+
+  nextProblemBtn.addEventListener('click', () => {
+    const rows = currentPreview?.rows || [];
+    if (!rows.length) return;
+    let idx = rows.findIndex((r, i) => i > currentProblemCursor && isProblemRow(r));
+    if (idx === -1) {
+      currentProblemCursor = -1;
+      idx = rows.findIndex(r => isProblemRow(r));
+    }
+    if (idx === -1) { setStatus('Проблемных строк нет', 'success'); return; }
+    currentProblemCursor = idx;
+    const target = rows[idx];
+
+    currentFilter = 'all';
+    currentSearch = '';
+    qcSearch.value = '';
+    document.querySelectorAll('#qcChips .qc-chip').forEach(x => x.classList.toggle('active', x.dataset.filter === 'all'));
+    applyFilters(true);
+
+    const pos = filteredRows.findIndex(r => r.index === target.index);
+    if (pos >= 0) {
+      currentPage = Math.floor(pos / PAGE_SIZE);
+      renderQcList();
+      setTimeout(() => {
+        const el = qcList.querySelector(`.qc-item[data-idx="${target.index}"]`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 40);
+    }
+  });
+
+  function renderStats(s) {
     const cps = s.cps || {};
     const preserved = [];
     if (s.tags_before > 0) {
@@ -614,59 +910,54 @@
       (s.warnings ? `<span class="warn">Предупр.: <strong>${s.warnings}</strong></span>` : '<span class="ok">Без предупреждений</span>') +
       (s.bilingual ? ' · <span class="badge">Двуязычный</span>' : '') +
       (preserved.length ? '<br>' + preserved.join(' · ') : '');
+  }
 
+  function renderPreview(data) {
+    currentPreview = data;
+    previewCard.style.display = 'block';
+    playerCard.style.display = 'block';
+
+    playerSlider.max = Math.max(0, data.rows.length - 1);
+    playerSlider.value = 0;
+    const updatePlayerText = (idx) => {
+      const row = data.rows[idx];
+      if (row) {
+        const val = edits[row.index] !== undefined ? edits[row.index] : row.translated;
+        playerText.textContent = val;
+        playerText.style.color = row.too_long ? '#ef4444' : '#ffffff';
+      }
+    };
+    playerSlider.oninput = (e) => updatePlayerText(parseInt(e.target.value, 10));
+    updatePlayerText(0);
+
+    renderStats(data.stats || {});
     downloadOriginalBtn.style.display = data.has_original ? 'inline-block' : 'none';
     downloadWithEdits.style.display = data.editable ? '' : 'none';
 
-    const editable = data.editable !== false;
-    previewBody.innerHTML = data.rows.map(r => {
-      let rowClass = '';
-      if (r.cps_flag === 'fast') rowClass = 'row-cps-fast';
-      else if (r.is_consecutive_dup) rowClass = 'row-duplicate';
-      else if (r.is_literal_dup) rowClass = 'row-untranslated';
-      else if (r.is_translation_dup) rowClass = 'row-duplicate';
-      else if (r.cps_flag === 'slow') rowClass = 'row-cps-slow';
+    currentFilter = 'all';
+    currentSearch = '';
+    currentPage = 0;
+    currentProblemCursor = -1;
+    if (qcSearch) qcSearch.value = '';
+    document.querySelectorAll('#qcChips .qc-chip').forEach(ch => {
+      ch.classList.toggle('active', ch.dataset.filter === 'all');
+    });
 
-      let flags = '';
-      if (r.retimed) flags += `<span class="flag-badge cps-fast">⚡ ${r.cps_before}→${r.cps_after}</span>`;
-      else if (r.cps_flag === 'fast') flags += `<span class="flag-badge cps-fast">⚡ CPS ${r.cps}</span>`;
-      else if (r.cps_flag === 'slow') flags += `<span class="flag-badge cps-slow">🐢 CPS ${r.cps}</span>`;
-      if (r.glossary_applied) flags += `<span class="flag-badge" style="background:rgba(16,185,129,0.15);color:#10b981">📖</span>`;
-      if (r.is_literal_dup) flags += `<span class="flag-badge flag-untr">не переведено</span>`;
-      else if (r.is_consecutive_dup) flags += `<span class="flag-badge flag-dup">дубль подряд</span>`;
-      else if (r.is_translation_dup) flags += `<span class="flag-badge flag-dup">дубль</span>`;
-
-      const warnText = r.warnings && r.warnings.length
-        ? `<div class="row-warn-text">${escapeHtml(r.warnings.join('; '))}</div>` : '';
-
-      return `<tr class="${rowClass}" data-row-idx="${r.index}">
-        <td class="cell-index">${r.index + 1}</td>
-        <td class="cell-time">${escapeHtml(r.time)}</td>
-        <td class="cell-original">${escapeHtml(r.original).replace(/\n/g,'<br>')}</td>
-        <td class="cell-translated">
-          <textarea class="edit-area" data-idx="${r.index}" rows="2" ${editable ? '' : 'readonly'}>${escapeHtml(r.translated)}</textarea>
-          ${flags}${warnText}
-        </td></tr>`;
-    }).join('');
-
-    if (editable) {
-      previewBody.querySelectorAll('.edit-area').forEach(el => {
-        let prevVal = el.value;
-        el.addEventListener('focus', () => { prevVal = el.value; });
-        el.addEventListener('input', () => {
-          const idx = el.dataset.idx;
-          const orig = data.rows.find(x => x.index === +idx);
-          if (orig && el.value !== orig.translated) edits[idx] = el.value;
-          else delete edits[idx];
-        });
-        el.addEventListener('blur', () => {
-          if (prevVal !== el.value) { pushEdit(el.dataset.idx, prevVal, el.value); prevVal = el.value; }
-        });
-      });
-    }
+    updateUndoRedoBtns();
+    applyFilters(true);
   }
 
-  // === КНОПКИ СКАЧИВАНИЯ ===
+  async function loadPreview(taskId) {
+    try {
+      const res = await fetch(`/preview/${taskId}`);
+      if (!res.ok) throw new Error('Превью недоступно');
+      const data = await res.json();
+      loadEditsForTask(taskId);
+      renderPreview(data);
+      setStatus('Перевод готов. Проверьте и отредактируйте.', 'success');
+    } catch (err) { setStatus('Превью: ' + err.message, 'error'); }
+  }
+
   downloadAsIs.addEventListener('click', async () => {
     if (!currentTaskId) return;
     try { await downloadBlob(`/download/${currentTaskId}`); setStatus('Файл скачан.', 'success'); }
@@ -677,12 +968,17 @@
     if (!currentTaskId) return;
     const timeShift = parseInt($('timeShift')?.value || '0', 10) || 0;
     try {
+      const cleanEdits = {};
+      for (const [k, v] of Object.entries(edits)) {
+        const row = currentPreview?.rows.find(x => String(x.index) === String(k));
+        if (row && v !== row.translated) cleanEdits[k] = v;
+      }
       await downloadBlob(`/download-with-edits/${currentTaskId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ edits, time_shift_ms: timeShift }),
+        body: JSON.stringify({ edits: cleanEdits, time_shift_ms: timeShift }),
       });
-      setStatus(`Скачано${Object.keys(edits).length ? ` (правок: ${Object.keys(edits).length})` : ''}${timeShift ? ` (сдвиг ${timeShift}мс)` : ''}.`, 'success');
+      setStatus(`Скачано${Object.keys(cleanEdits).length ? ` (правок: ${Object.keys(cleanEdits).length})` : ''}${timeShift ? ` (сдвиг ${timeShift}мс)` : ''}.`, 'success');
     } catch (err) { setStatus('Ошибка: ' + err.message, 'error'); }
   });
 
@@ -697,7 +993,6 @@
     catch (err) { setStatus('Ошибка: ' + err.message, 'error'); }
   });
 
-  // === 5. ОПЛАТА (С EMAIL) ===
   if (payBtn) payBtn.addEventListener('click', async () => {
     const email = $('payEmail')?.value.trim();
     if (!email || !email.includes('@')) {
@@ -715,7 +1010,6 @@
     } catch (err) { alert(err.message); payBtn.disabled = false; }
   });
 
-  // === ВИДЕО ===
   $('videoForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = $('videoFile').files[0];
