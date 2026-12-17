@@ -662,6 +662,7 @@ def _parse_numbered_lines(text: str, expected: int) -> Optional[List[str]]:
 # YandexGPT
 # ============================================================
 async def translate_yandexgpt(text: str, target_lang: str, glossary: Optional[Dict[str, str]] = None) -> str:
+    global _yandex_fatal_until
     if not yandexgpt_client or not text.strip():
         return text
     cached = cache_get(text, "auto", target_lang, "yandexgpt")
@@ -700,8 +701,7 @@ async def translate_yandexgpt(text: str, target_lang: str, glossary: Optional[Di
             return out
     except Exception as e:
         status = getattr(e, "status_code", None)
-        if status in (401, 402, 403, 404):
-            global _yandex_fatal_until
+        if status in (401, 402, 403, 404):}
             _yandex_fatal_until = time.time() + 120.0
             log.error("YandexGPT auth/fatal error status=%s: %s", status, e)
         else:
