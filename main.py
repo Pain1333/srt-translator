@@ -182,7 +182,10 @@ if YC_API_KEY and YC_FOLDER_ID:
     )
 else:
     log.warning("YandexGPT not configured")
-
+proxy_client = AsyncOpenAI(
+    api_key=os.environ["PROXYAPI_KEY"],
+    base_url="https://api.proxyapi.ru/v1",
+)
 
 def _yc_model_uri() -> str:
     if YC_MODEL.startswith("gpt://"):
