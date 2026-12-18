@@ -9,7 +9,7 @@ from openai import AsyncOpenAI
 
 log = logging.getLogger("media")
 
-WHISPER_MODEL = os.getenv("WHISPER_MODEL", "whisper-1")
+WHISPER_MODEL = os.getenv("WHISPER_MODEL", "openai/whisper-large-v3-turbo")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 WHISPER_MAX_SIZE = 25 * 1024 * 1024
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".flv", ".wmv"}
