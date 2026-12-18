@@ -189,7 +189,7 @@
       {% for key, label in engines.items() %}
         {% set unavailable = (key == 'yandexgpt' and not yandexgpt_available) or (key == 'gigachat' and not gigachat_available) or (key == 'hybrid' and not (yandexgpt_available and gigachat_available)) %}
         <label class="engine-option {% if key == 'yandexgpt' %}selected{% endif %} {% if unavailable %}disabled{% endif %}" data-engine="{{ key }}">
-          <input type="radio" name="engine" value="{{ key }}" {% if key == 'yandexgpt' %}checked{% endif %} {% if unavailable %}disabled{% endif %}>
+          <input type="radio" name="engine" value="{{ key }}" {% if key == 'yandexgpt' %}checked{% endif %} {% if unavailable %}{% endif %}>
           <h4>{% if key == 'yandexgpt' %}🎯 YandexGPT{% elif key == 'gigachat' %}🧠 GigaChat{% else %}⚡ Гибрид{% endif %}</h4>
           <p>{% if key == 'yandexgpt' %}Точность{% elif key == 'gigachat' %}Контекст{% else %}YandexGPT + GigaChat{% endif %}</p>
         </label>
