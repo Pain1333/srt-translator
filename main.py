@@ -1,5 +1,18 @@
-import io, os, re, json, uuid, time, copy, hashlib, logging, asyncio, ipaddress
-import contextlib, tempfile, unicodedata, random
+import io
+import os
+import re
+import json
+import uuid
+import time
+import copy
+import hashlib
+import logging
+import asyncio
+import ipaddress
+import contextlib
+import tempfile
+import unicodedata
+import random
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -15,10 +28,11 @@ from sentry_sdk.integrations.fastapi import FastApiIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request, Cookie
-from fastapi.responses import HTMLResponse, StreamingResponse, PlainTextResponse, Response
+from fastapi.responses import (
+    HTMLResponse, StreamingResponse, PlainTextResponse, Response,
+)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from fastapi.middleware.gzip import GZipMiddleware
 from openai import AsyncOpenAI
 
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -29,6 +43,9 @@ from yookassa import Payment, Configuration
 from database import init_db, get_db
 
 
+# ============================================================
+# .env + env helpers
+# ============================================================
 def _load_dotenv_file(path=".env"):
     try:
         if not os.path.exists(path):
@@ -47,6 +64,7 @@ def _load_dotenv_file(path=".env"):
 
 
 _load_dotenv_file()
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 log = logging.getLogger("app")
 
@@ -59,6 +77,9 @@ def _clean_env(name: str, default: str = "") -> str:
     return v or default
 
 
+# ============================================================
+# Минимальные заглушки шаблонов (создаются только если файла нет)
+# ============================================================
 os.makedirs("templates", exist_ok=True)
 os.makedirs("static", exist_ok=True)
 
@@ -85,10 +106,17 @@ for _path, _content in [
         with open(_path, "w", encoding="utf-8") as _f:
             _f.write(_content)
 
+
+# ============================================================
+# Regexes
+# ============================================================
 ASS_TAG_RE = re.compile(r"\{\\[^}]*\}")
 BRACE_RE = re.compile(r"\{[^}]*\}")
 ASS_SECTION_RE = re.compile(r"^\[([A-Za-z0-9+]+)\]$")
-_UNTRANSLATED_WHITELIST_RE = re.compile(r"\b(?:Wi-?Fi|COVID|iPhone|iPad|Android|URL|HTTP|HTTPS|API|PDF|USB|HTML|CSS|JS|SEO|GPS|VPN|OK|DVD|TV|PC|ID|IT)\b", re.I)
+_UNTRANSLATED_WHITELIST_RE = re.compile(
+    r"\b(?:Wi-?Fi|COVID|iPhone|iPad|Android|URL|HTTP|HTTPS|API|PDF|USB|HTML|CSS|JS|SEO|GPS|VPN|OK|DVD|TV|PC|ID|IT)\b",
+    re.I,
+)
 _SRT_TS_DOT_RE = re.compile(r"(\d{2}:\d{2}:\d{2})\.(\d{3})")
 _SPEAKER_PREFIX_RE = re.compile(r"^([A-ZА-ЯЁ][A-ZА-ЯЁ0-9 _\-]{1,30}):\s*(.+)$")
 _SPEAKER_BRACKET_RE = re.compile(r"^\[([A-ZА-ЯЁ][A-ZА-ЯЁ0-9 _\-]{1,30})\]\s*(.+)$")
@@ -96,10 +124,25 @@ _NUM_LINE_RE = re.compile(r"^\s*[\[\(]?(\d+)[\]\)]?\s*[\.\)\:\]\-–—]?\s+(.+)
 _NUM_LINE_RE2 = re.compile(r"^\s*(\d+)\s*[\.\)\:\]\-–—]\s*(.+)$")
 _NOISE_RE = re.compile(r"^(вот|перевод|итого|примечан|note|translation|here)", re.I)
 
+
+# ============================================================
+# Sentry
+# ============================================================
 SENTRY_DSN = _clean_env("SENTRY_DSN")
 if SENTRY_DSN:
-    sentry_sdk.init(dsn=SENTRY_DSN, integrations=[FastApiIntegration(), LoggingIntegration(level=logging.INFO, event_level=logging.ERROR)], traces_sample_rate=0.1, profiles_sample_rate=0.0, environment=_clean_env("ENV", "production"), send_default_pii=False)
+    sentry_sdk.init(
+        dsn=SENTRY_DSN,
+        integrations=[FastApiIntegration(), LoggingIntegration(level=logging.INFO, event_level=logging.ERROR)],
+        traces_sample_rate=0.1,
+        profiles_sample_rate=0.0,
+        environment=_clean_env("ENV", "production"),
+        send_default_pii=False,
+    )
 
+
+# ============================================================
+# Config
+# ============================================================
 SHOP_ID = _clean_env("YOOKASSA_SHOP_ID")
 SECRET_KEY = _clean_env("YOOKASSA_SECRET_KEY")
 YOOKASSA_WEBHOOK_SECRET = _clean_env("YOOKASSA_WEBHOOK_SECRET")
@@ -111,6 +154,10 @@ if PAYMENTS_ENABLED:
     Configuration.account_id = SHOP_ID
     Configuration.secret_key = SECRET_KEY
 
+
+# ============================================================
+# YandexGPT
+# ============================================================
 YC_API_KEY = _clean_env("YC_API_KEY")
 YC_FOLDER_ID = _clean_env("YC_FOLDER_ID")
 _raw_yc_model = _clean_env("YC_MODEL", "yandexgpt-lite")
@@ -120,11 +167,19 @@ if "alice" in _raw_yc_model.lower() and _clean_env("ALLOW_ALICE", "0") != "1":
 else:
     YC_MODEL = _raw_yc_model
 
-log.info("YandexGPT: key_len=%d key_prefix=%r folder=%r model=%r", len(YC_API_KEY), YC_API_KEY[:4], YC_FOLDER_ID, YC_MODEL)
+log.info(
+    "YandexGPT: key_len=%d key_prefix=%r folder=%r model=%r",
+    len(YC_API_KEY), YC_API_KEY[:4], YC_FOLDER_ID, YC_MODEL,
+)
 
 yandexgpt_client = None
 if YC_API_KEY and YC_FOLDER_ID:
-    yandexgpt_client = AsyncOpenAI(api_key=YC_API_KEY, base_url=_clean_env("YC_BASE_URL", "https://ai.api.cloud.yandex.net/v1"), timeout=60.0, max_retries=0)
+    yandexgpt_client = AsyncOpenAI(
+        api_key=YC_API_KEY,
+        base_url=_clean_env("YC_BASE_URL", "https://ai.api.cloud.yandex.net/v1"),
+        timeout=60.0,
+        max_retries=0,
+    )
 else:
     log.warning("YandexGPT not configured")
 
@@ -135,6 +190,9 @@ def _yc_model_uri() -> str:
     return f"gpt://{YC_FOLDER_ID}/{YC_MODEL}" if YC_FOLDER_ID else YC_MODEL
 
 
+# ============================================================
+# Cloud.ru (GigaChat)
+# ============================================================
 CLOUDRU_BASE_URL = _clean_env("CLOUDRU_BASE_URL", "https://foundation-models.api.cloud.ru/v1").rstrip("/")
 CLOUDRU_API_KEY = _clean_env("CLOUDRU_API_KEY")
 GIGACHAT_MODEL = _clean_env("GIGACHAT_MODEL", "GigaChat/GigaChat-4-708B-A41")
@@ -143,26 +201,18 @@ GIGACHAT_SORT = _clean_env("GIGACHAT_SORT", "price")
 
 cloudru_client = None
 if CLOUDRU_API_KEY:
-    cloudru_client = AsyncOpenAI(api_key=CLOUDRU_API_KEY, base_url=CLOUDRU_BASE_URL, timeout=30.0, max_retries=0)
+    cloudru_client = AsyncOpenAI(
+        api_key=CLOUDRU_API_KEY,
+        base_url=CLOUDRU_BASE_URL,
+        timeout=30.0,
+        max_retries=0,
+    )
     log.info("GigaChat: model=%s url=%s", GIGACHAT_MODEL, CLOUDRU_BASE_URL)
 
-_gigachat_ok = True
-_gigachat_block_until = 0.0
 
-
-def _gigachat_available() -> bool:
-    return bool(cloudru_client) and _gigachat_ok and time.time() >= _gigachat_block_until and not _breaker_gigachat.is_open()
-
-
-def _mark_gigachat_dead(reason: str, block_sec: int = 3600):
-    global _gigachat_ok, _gigachat_block_until
-    _gigachat_ok = False
-    _gigachat_block_until = time.time() + block_sec
-    _breaker_gigachat.open_until = time.time() + block_sec
-    _breaker_hybrid.open_until = time.time() + block_sec
-    log.warning("GigaChat disabled: %s", reason)
-
-
+# ============================================================
+# Limits & tuning
+# ============================================================
 FREE_TRIALS = 3
 UNLIMITED_DAYS = 30
 PRICE_RUB = "299.00"
@@ -173,18 +223,18 @@ MAX_CONTENT_LENGTH = MAX_TOTAL_SIZE + 5 * 1024 * 1024
 MAX_EDITS_SIZE = 2 * 1024 * 1024
 ZIP_MAX_SIZE = 50 * 1024 * 1024
 MAX_VIDEO_SIZE = 100 * 1024 * 1024
-TASK_TTL = 180
+TASK_TTL = 300
 MAX_TASKS = 1
 MAX_INPUT_LINES = 3000
 MAX_TRANSLATE_CALLS_PER_FILE = 1500
 CACHE_TTL_DAYS = 60
 _PAYMENT_LOCK_TTL = 300
 
-# === СКОРОСТЬ ===
-YANDEX_BATCH_SIZE = max(1, int(_clean_env("YANDEX_BATCH_SIZE", "50")))
-GIGACHAT_BATCH_SIZE = max(1, int(_clean_env("GIGACHAT_BATCH_SIZE", "30")))
-BATCH_CONCURRENCY = max(1, int(_clean_env("BATCH_CONCURRENCY", "10")))
-YANDEX_CONCURRENCY = max(1, int(_clean_env("YANDEX_CONCURRENCY", "10")))
+# Скорость (можно переопределить через env)
+YANDEX_BATCH_SIZE = max(1, int(_clean_env("YANDEX_BATCH_SIZE", "25")))
+GIGACHAT_BATCH_SIZE = max(1, int(_clean_env("GIGACHAT_BATCH_SIZE", "20")))
+BATCH_CONCURRENCY = max(1, int(_clean_env("BATCH_CONCURRENCY", "8")))
+YANDEX_CONCURRENCY = max(1, int(_clean_env("YANDEX_CONCURRENCY", "8")))
 CACHE_MEM_MAX = 5000
 USER_CACHE_TTL = 5.0
 
@@ -194,20 +244,33 @@ CPS_MIN = 5.0
 TARGET_CPS = 16.0
 MIN_GAP_MS = 100
 ENABLE_RETIMING = True
-GLOSSARY_MIN_FREQ = 3
 
 MAX_CHARS = {".srt": 42, ".vtt": 42, ".ass": 42, ".ssa": 42, ".sub": 42, ".lrc": 80}
 
-LANGUAGES = {"ru": "Русский", "en": "English", "de": "Deutsch", "fr": "Français", "es": "Español", "it": "Italiano", "zh-CN": "中文", "ja": "日本語", "ko": "한국어", "tr": "Türkçe", "uk": "Українська", "pl": "Polski"}
+LANGUAGES = {
+    "ru": "Русский", "en": "English", "de": "Deutsch", "fr": "Français",
+    "es": "Español", "it": "Italiano", "zh-CN": "中文", "ja": "日本語",
+    "ko": "한국어", "tr": "Türkçe", "uk": "Українська", "pl": "Polski",
+}
 PYSUBS2_FORMATS = {".srt": "srt", ".ass": "ass", ".ssa": "ass", ".vtt": "vtt", ".sub": "microdvd"}
 LRC_EXT = ".lrc"
 SUPPORTED_EXT = set(PYSUBS2_FORMATS) | {LRC_EXT}
+
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".webm"}
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
 VIDEO_AUDIO_EXTS = VIDEO_EXTS | AUDIO_EXTS
+
 ENGINES = {"yandexgpt": "YandexGPT", "gigachat": "GigaChat", "hybrid": "Гибрид"}
 
-YOOKASSA_ALLOWED_NETS = [ipaddress.ip_network(x) for x in ["185.71.76.0/27", "185.71.77.0/27", "77.75.153.0/25", "77.75.154.128/25", "77.75.156.11/32", "77.75.156.35/32", "2a02:5180::/32"]]
+YOOKASSA_ALLOWED_NETS = [
+    ipaddress.ip_network("185.71.76.0/27"),
+    ipaddress.ip_network("185.71.77.0/27"),
+    ipaddress.ip_network("77.75.153.0/25"),
+    ipaddress.ip_network("77.75.154.128/25"),
+    ipaddress.ip_network("77.75.156.11/32"),
+    ipaddress.ip_network("77.75.156.35/32"),
+    ipaddress.ip_network("2a02:5180::/32"),
+]
 
 SEO_PAGES = {
     "srt": {"path": "/translate-srt", "title": "Перевод SRT субтитров", "description": "Перевод SRT с тайм-кодами.", "h1": "Перевод SRT", "lead": "С тайм-кодами", "format_ext": ".srt", "intro": "SRT — популярный формат.", "how_to": [], "benefits": [], "faq": [], "seo_text": "SRT — стандарт."},
@@ -216,16 +279,22 @@ SEO_PAGES = {
     "lrc": {"path": "/translate-lrc", "title": "Перевод LRC", "description": "Перевод LRC.", "h1": "Перевод LRC", "lead": "Миллисекунды", "format_ext": ".lrc", "intro": "LRC — для караоке.", "how_to": [], "benefits": [], "faq": [], "seo_text": "LRC — для караоке."},
 }
 
+
+# ============================================================
+# Semaphores, caches, breakers
+# ============================================================
 limiter = Limiter(key_func=get_remote_address)
 TRANSLATE_SEM = asyncio.Semaphore(5)
 _payment_locks: Dict[str, float] = {}
 _payment_lock_obj = asyncio.Lock()
 _giga_sem = asyncio.Semaphore(6)
 _yandex_sem = asyncio.Semaphore(YANDEX_CONCURRENCY)
+
 _yandex_fatal_until = 0.0
+_gigachat_block_until = 0.0
 
 _mem_cache: "OrderedDict[str, str]" = OrderedDict()
-_user_cache: Dict[str, Tuple[dict, float]] = {}
+_user_cache: Dict[str, Tuple[Optional[dict], float]] = {}
 
 
 class TaskCancelled(Exception):
@@ -257,6 +326,34 @@ _breaker_gigachat = CircuitBreaker(threshold=10, cooldown=60)
 _breaker_hybrid = CircuitBreaker(threshold=10, cooldown=60)
 
 
+def _yandex_blocked() -> bool:
+    return _breaker_yandex.is_open() or time.time() < _yandex_fatal_until
+
+
+def _trip_yandex_fatal(sec: int = 120):
+    global _yandex_fatal_until
+    _yandex_fatal_until = max(_yandex_fatal_until, time.time() + sec)
+
+
+def _gigachat_available() -> bool:
+    return (
+        bool(cloudru_client)
+        and time.time() >= _gigachat_block_until
+        and not _breaker_gigachat.is_open()
+    )
+
+
+def _mark_gigachat_dead(reason: str, block_sec: int = 600):
+    global _gigachat_block_until
+    _gigachat_block_until = max(_gigachat_block_until, time.time() + block_sec)
+    _breaker_gigachat.open_until = max(_breaker_gigachat.open_until, _gigachat_block_until)
+    _breaker_hybrid.open_until = max(_breaker_hybrid.open_until, _gigachat_block_until)
+    log.warning("GigaChat blocked for %ds: %s", block_sec, reason)
+
+
+# ============================================================
+# Background tasks
+# ============================================================
 async def _keepalive_loop():
     while True:
         await asyncio.sleep(45)
@@ -268,17 +365,23 @@ async def _keepalive_loop():
 
 
 async def _probe_gigachat():
-    global _gigachat_ok
     if not cloudru_client:
-        _gigachat_ok = False
         return
     try:
-        await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "user", "content": "ping"}], max_tokens=1, temperature=0, timeout=12.0), timeout=15.0)
-        _gigachat_ok = True
-        log.info("GigaChat probe OK")
+        await asyncio.wait_for(
+            cloudru_client.chat.completions.create(
+                model=GIGACHAT_MODEL,
+                messages=[{"role": "user", "content": "ping"}],
+                max_tokens=1,
+                temperature=0,
+                timeout=12.0,
+            ),
+            timeout=15.0,
+        )
+        log.info("GigaChat probe OK (model=%s)", GIGACHAT_MODEL)
     except Exception as e:
-        _gigachat_ok = False
-        _mark_gigachat_dead(f"probe failed: {e}", 3600)
+        # НЕ отключаем кнопки. Ошибка обработается fail-fast при реальном запросе.
+        log.warning("GigaChat probe failed: %s (buttons remain active)", e)
 
 
 async def _periodic_cache_cleanup():
@@ -303,8 +406,17 @@ async def _cleanup_payment_locks():
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
-    log.info("DB init. Yandex=%s (model=%s), Giga=%s, Pay=%s, batch=%d, conc=%d", bool(yandexgpt_client), YC_MODEL, bool(cloudru_client), PAYMENTS_ENABLED, YANDEX_BATCH_SIZE, YANDEX_CONCURRENCY)
-    tasks = [asyncio.create_task(_periodic_cache_cleanup()), asyncio.create_task(_cleanup_payment_locks()), asyncio.create_task(_keepalive_loop()), asyncio.create_task(_probe_gigachat())]
+    log.info(
+        "DB init. Yandex=%s (model=%s), Giga=%s, Pay=%s, batch=%d, conc=%d",
+        bool(yandexgpt_client), YC_MODEL, bool(cloudru_client),
+        PAYMENTS_ENABLED, YANDEX_BATCH_SIZE, YANDEX_CONCURRENCY,
+    )
+    tasks = [
+        asyncio.create_task(_periodic_cache_cleanup()),
+        asyncio.create_task(_cleanup_payment_locks()),
+        asyncio.create_task(_keepalive_loop()),
+        asyncio.create_task(_probe_gigachat()),
+    ]
     try:
         yield
     finally:
@@ -316,13 +428,16 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Subtitle Translator", lifespan=lifespan)
-app.add_middleware(GZipMiddleware, minimum_size=1000)
+# ВАЖНО: без GZipMiddleware, иначе SSE /progress буферизуется и прогресс зависает.
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 templates = Jinja2Templates(directory="templates")
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 
+# ============================================================
+# DB helpers + кэш пользователя
+# ============================================================
 def _get_user_readonly(session_id: Optional[str]) -> Optional[dict]:
     if not session_id:
         return None
@@ -347,9 +462,14 @@ def _invalidate_user(session_id: str):
 def get_or_create_user(session_id: str) -> dict:
     today = datetime.now().date().isoformat()
     with get_db() as conn:
-        conn.execute("INSERT OR IGNORE INTO users (session_id, files_today, day, free_trials_used) VALUES (?, 0, ?, 0)", (session_id, today))
+        conn.execute(
+            "INSERT OR IGNORE INTO users (session_id, files_today, day, free_trials_used) VALUES (?, 0, ?, 0)",
+            (session_id, today),
+        )
         row = conn.execute("SELECT * FROM users WHERE session_id = ?", (session_id,)).fetchone()
-        return dict(row)
+        user = dict(row)
+    _user_cache[session_id] = (user, time.time() + USER_CACHE_TTL)
+    return user
 
 
 def trials_left_for(sid: Optional[str]) -> Optional[int]:
@@ -358,7 +478,7 @@ def trials_left_for(sid: Optional[str]) -> Optional[int]:
     user = _get_user_readonly(sid)
     if not user:
         return FREE_TRIALS
-    if user["unlimited_until"]:
+    if user.get("unlimited_until"):
         try:
             if datetime.fromisoformat(user["unlimited_until"]) > datetime.now():
                 return FREE_TRIALS
@@ -382,11 +502,17 @@ def is_unlimited(session_id: Optional[str]) -> bool:
 def try_consume_trial(session_id: str) -> bool:
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute("INSERT OR IGNORE INTO users (session_id, files_today, day, free_trials_used) VALUES (?, 0, ?, 0)", (session_id, datetime.now().date().isoformat()))
-        cur = conn.execute("UPDATE users SET free_trials_used = free_trials_used + 1 WHERE session_id = ? AND free_trials_used < ?", (session_id, FREE_TRIALS))
-        result = cur.rowcount == 1
+        conn.execute(
+            "INSERT OR IGNORE INTO users (session_id, files_today, day, free_trials_used) VALUES (?, 0, ?, 0)",
+            (session_id, datetime.now().date().isoformat()),
+        )
+        cur = conn.execute(
+            "UPDATE users SET free_trials_used = free_trials_used + 1 WHERE session_id = ? AND free_trials_used < ?",
+            (session_id, FREE_TRIALS),
+        )
+        ok = cur.rowcount == 1
     _invalidate_user(session_id)
-    return result
+    return ok
 
 
 def activate_unlimited(session_id: str):
@@ -403,7 +529,13 @@ def activate_unlimited(session_id: str):
                     return
             except ValueError:
                 pass
-        conn.execute("""INSERT INTO users (session_id, unlimited_until, files_today, day, free_trials_used) VALUES (?, ?, 0, ?, 0) ON CONFLICT(session_id) DO UPDATE SET unlimited_until = excluded.unlimited_until, files_today = 0""", (session_id, until, today))
+        conn.execute(
+            """INSERT INTO users (session_id, unlimited_until, files_today, day, free_trials_used)
+               VALUES (?, ?, 0, ?, 0)
+               ON CONFLICT(session_id) DO UPDATE SET
+               unlimited_until = excluded.unlimited_until, files_today = 0""",
+            (session_id, until, today),
+        )
     _invalidate_user(session_id)
     log.info("Unlimited activated for %s", session_id)
 
@@ -411,10 +543,16 @@ def activate_unlimited(session_id: str):
 def _has_active_payment(session_id: str) -> bool:
     cutoff = (datetime.now() - timedelta(minutes=5)).isoformat()
     with get_db() as conn:
-        row = conn.execute("SELECT 1 FROM payments WHERE session_id = ? AND created_at > ? AND status = 'pending' LIMIT 1", (session_id, cutoff)).fetchone()
+        row = conn.execute(
+            "SELECT 1 FROM payments WHERE session_id = ? AND created_at > ? AND status = 'pending' LIMIT 1",
+            (session_id, cutoff),
+        ).fetchone()
         return row is not None
 
 
+# ============================================================
+# Translation cache (LRU + SQLite)
+# ============================================================
 def cache_key(text, source, target, engine):
     h = hashlib.sha256(f"{source}:{target}:{text}".encode("utf-8")).hexdigest()
     return f"{engine}:{h}"
@@ -427,7 +565,10 @@ def cache_get(text, source, target, engine):
         return _mem_cache[key]
     try:
         with get_db() as conn:
-            row = conn.execute("SELECT translated FROM translation_cache WHERE text_hash = ?", (key,)).fetchone()
+            row = conn.execute(
+                "SELECT translated FROM translation_cache WHERE text_hash = ?",
+                (key,),
+            ).fetchone()
         val = row["translated"] if row else None
         if val is not None:
             _mem_cache[key] = val
@@ -443,15 +584,22 @@ def cache_set(text, source, target, engine, translated):
         return
     key = cache_key(text, source, target, engine)
     _mem_cache[key] = translated
+    _mem_cache.move_to_end(key)
     if len(_mem_cache) > CACHE_MEM_MAX:
         _mem_cache.popitem(last=False)
     try:
         with get_db() as conn:
-            conn.execute("INSERT OR IGNORE INTO translation_cache (text_hash, source_lang, target_lang, engine, translated) VALUES (?, ?, ?, ?, ?)", (key, source, target, engine, translated))
+            conn.execute(
+                "INSERT OR IGNORE INTO translation_cache (text_hash, source_lang, target_lang, engine, translated) VALUES (?, ?, ?, ?, ?)",
+                (key, source, target, engine, translated),
+            )
     except Exception:
         pass
 
 
+# ============================================================
+# Parser numbered lines
+# ============================================================
 def _parse_numbered_lines(text: str, expected: int) -> Optional[List[str]]:
     if not text:
         return None
@@ -459,10 +607,12 @@ def _parse_numbered_lines(text: str, expected: int) -> Optional[List[str]]:
     raw_lines = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
     if not raw_lines:
         return None
+
     by_num: Dict[int, str] = {}
     plain: List[str] = []
     last_num = 0
     started = False
+
     for ln in raw_lines:
         s = ln.strip()
         m = _NUM_LINE_RE.match(s) or _NUM_LINE_RE2.match(s)
@@ -480,6 +630,7 @@ def _parse_numbered_lines(text: str, expected: int) -> Optional[List[str]]:
             continue
         if not started:
             plain.append(s)
+
     if len(by_num) == expected:
         return [by_num[i] for i in range(1, expected + 1)]
     if not by_num and len(plain) == expected:
@@ -487,45 +638,69 @@ def _parse_numbered_lines(text: str, expected: int) -> Optional[List[str]]:
     return None
 
 
+# ============================================================
+# YandexGPT translate
+# ============================================================
 async def translate_yandexgpt(text: str, target_lang: str, glossary: Optional[Dict[str, str]] = None) -> str:
-    global _yandex_fatal_until
     if not yandexgpt_client or not text.strip():
         return text
     cached = cache_get(text, "auto", target_lang, "yandexgpt")
     if cached is not None:
         return cached
-    if _breaker_yandex.is_open() or time.time() < _yandex_fatal_until:
+    if _yandex_blocked():
         return text
+
     glossary_block = ""
     if glossary:
         rules = "\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
         glossary_block = f"\n\nОБЯЗАТЕЛЬНЫЙ ГЛОССАРИЙ:\n{rules}"
-    system_prompt = f"Ты профессиональный переводчик субтитров на {LANGUAGES.get(target_lang, target_lang)}. Сохраняй стиль, имена, термины. Верни только перевод без пояснений.{glossary_block}"
+
+    system_prompt = (
+        f"Ты профессиональный переводчик субтитров на {LANGUAGES.get(target_lang, target_lang)}. "
+        f"Сохраняй стиль, имена, термины. Верни только перевод без пояснений.{glossary_block}"
+    )
     try:
         async with _yandex_sem:
-            resp = await asyncio.wait_for(yandexgpt_client.chat.completions.create(model=_yc_model_uri(), messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": text}], temperature=0.2, max_tokens=2000), timeout=45.0)
+            resp = await asyncio.wait_for(
+                yandexgpt_client.chat.completions.create(
+                    model=_yc_model_uri(),
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": text},
+                    ],
+                    temperature=0.2,
+                    max_tokens=2000,
+                ),
+                timeout=45.0,
+            )
         out = (resp.choices[0].message.content or "").strip()
         if out:
             _breaker_yandex.record_success()
-            _yandex_fatal_until = 0.0
             cache_set(text, "auto", target_lang, "yandexgpt", out)
             return out
     except Exception as e:
         status = getattr(e, "status_code", None)
         if status in (401, 402, 403, 404):
-            _yandex_fatal_until = time.time() + 120.0
-            log.error("YandexGPT auth/fatal status=%s: %s", status, e)
+            _trip_yandex_fatal(120)
+            log.error("YandexGPT fatal status=%s: %s", status, e)
         else:
             _breaker_yandex.record_failure()
             log.warning("YandexGPT failed: %s", e)
     return text
 
 
-async def translate_yandexgpt_batch(texts: List[str], target_lang: str, context: List[str] = None, glossary: Optional[Dict[str, str]] = None, retries: int = 1) -> List[str]:
-    global _yandex_fatal_until
+async def translate_yandexgpt_batch(
+    texts: List[str],
+    target_lang: str,
+    context: List[str] = None,
+    glossary: Optional[Dict[str, str]] = None,
+    retries: int = 1,
+) -> List[str]:
     if not yandexgpt_client or not texts:
         return texts
-    if _breaker_yandex.is_open() or time.time() < _yandex_fatal_until:
+    if _yandex_blocked():
+        if cloudru_client and _gigachat_available():
+            return await translate_gigachat_batch(texts, target_lang, context, glossary)
         return texts
 
     _d_cache: Dict[str, str] = {}
@@ -560,31 +735,52 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str, context:
         glossary_block = f"\n\nГЛОССАРИЙ:\n{rules}\n"
 
     async def _chunk(chunk: List[str]) -> List[str]:
-        global _yandex_fatal_until
         if not chunk:
             return []
-        if _breaker_yandex.is_open() or time.time() < _yandex_fatal_until:
+        if _yandex_blocked():
             return list(chunk)
+
         numbered = "\n".join(f"{i+1}. {t}" for i, t in enumerate(chunk))
         prompt = f"{glossary_block}\n{numbered}" if glossary_block else numbered
-        _force_ru = False
+        _force = False
+
         for attempt in range(retries + 1):
-            if _breaker_yandex.is_open() or time.time() < _yandex_fatal_until:
+            if _yandex_blocked():
                 return list(chunk)
-            force_note = " ВАЖНО: предыдущая попытка вернула исходник. ОБЯЗАТЕЛЬНО переведи каждую строку." if _force_ru else ""
-            system_prompt = f"Ты профессиональный переводчик субтитров на {LANGUAGES.get(target_lang, target_lang)}. Верни строго пронумерованные строки «1. <текст>», без пояснений. Переводи все строки на целевой язык; если уже на целевом — верни без изменений.{force_note}"
+            force_note = (
+                " ВАЖНО: предыдущая попытка вернула исходник. ОБЯЗАТЕЛЬНО переведи каждую строку."
+                if _force else ""
+            )
+            system_prompt = (
+                f"Ты профессиональный переводчик субтитров на {LANGUAGES.get(target_lang, target_lang)}. "
+                f"Верни строго пронумерованные строки «1. <текст>», без пояснений. "
+                f"Переводи все строки на целевой язык; если уже на целевом — верни без изменений."
+                f"{force_note}"
+            )
             try:
-                max_tokens = min(4000, max(1200, len(chunk) * 150))
+                max_tokens = min(4000, max(1200, len(chunk) * 160))
                 async with _yandex_sem:
-                    resp = await asyncio.wait_for(yandexgpt_client.chat.completions.create(model=_yc_model_uri(), messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}], temperature=0.2, max_tokens=max_tokens), timeout=60.0)
+                    resp = await asyncio.wait_for(
+                        yandexgpt_client.chat.completions.create(
+                            model=_yc_model_uri(),
+                            messages=[
+                                {"role": "system", "content": system_prompt},
+                                {"role": "user", "content": prompt},
+                            ],
+                            temperature=0.2,
+                            max_tokens=max_tokens,
+                        ),
+                        timeout=60.0,
+                    )
                 out = _parse_numbered_lines(resp.choices[0].message.content or "", len(chunk))
                 if out is not None:
-                    noop_pct = sum(1 for a, b in zip(chunk, out) if a.strip() == b.strip()) / max(1, len(chunk))
+                    noop_pct = sum(
+                        1 for a, b in zip(chunk, out) if a.strip() == b.strip()
+                    ) / max(1, len(chunk))
                     if noop_pct > 0.9 and attempt < retries:
-                        _force_ru = True
+                        _force = True
                         continue
                     _breaker_yandex.record_success()
-                    _yandex_fatal_until = 0.0
                     cleaned = [(tr or "").strip() for tr in out]
                     for orig, tr in zip(chunk, cleaned):
                         if tr:
@@ -596,17 +792,17 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str, context:
             except Exception as e:
                 status = getattr(e, "status_code", None)
                 if status in (401, 402, 403, 404):
-                    _yandex_fatal_until = time.time() + 120.0
+                    _trip_yandex_fatal(120)
                     log.error("YandexGPT fatal status=%s: %s", status, e)
                     return list(chunk)
                 if status == 429:
-                    delay = min(2 ** attempt + random.random(), 8.0)
-                    await asyncio.sleep(delay)
+                    await asyncio.sleep(min(2 ** attempt + random.random(), 8.0))
                 else:
                     _breaker_yandex.record_failure()
                     log.warning("YandexGPT chunk fail status=%s: %s", status, e)
             if attempt < retries:
                 await asyncio.sleep(0.3)
+
         if len(chunk) <= 1:
             return list(chunk)
         mid = len(chunk) // 2
@@ -616,11 +812,33 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str, context:
 
     _res = await _chunk(_d_uniq)
     _d_tr = dict(enumerate(_res))
-    return [(_d_cache.get(t) if _d_pos[i] == -2 else (t if _d_pos[i] in (-1, -3) else _d_tr.get(_d_pos[i], t))) for i, t in enumerate(texts)]
+    return [
+        (
+            _d_cache.get(t) if _d_pos[i] == -2
+            else (t if _d_pos[i] in (-1, -3) else _d_tr.get(_d_pos[i], t))
+        )
+        for i, t in enumerate(texts)
+    ]
 
 
-async def translate_gigachat_batch(texts: List[str], target_lang: str, context: List[str] = None, glossary: Optional[Dict[str, str]] = None, retries: int = 0) -> List[str]:
-    if not cloudru_client or not texts or not _gigachat_available():
+# ============================================================
+# GigaChat
+# ============================================================
+async def translate_gigachat_batch(
+    texts: List[str],
+    target_lang: str,
+    context: List[str] = None,
+    glossary: Optional[Dict[str, str]] = None,
+    retries: int = 0,
+) -> List[str]:
+    if not texts:
+        return texts
+    if not cloudru_client:
+        return texts
+    if not _gigachat_available():
+        if yandexgpt_client and not _yandex_blocked():
+            log.warning("GigaChat unavailable — fallback YandexGPT (%d lines)", len(texts))
+            return await translate_yandexgpt_batch(texts, target_lang, context, glossary)
         return texts
 
     _d_cache: Dict[str, str] = {}
@@ -655,28 +873,56 @@ async def translate_gigachat_batch(texts: List[str], target_lang: str, context: 
         rules = "\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
         glossary_block = f"\n\nГЛОССАРИЙ:\n{rules}\n"
     numbered = "\n".join(f"{i+1}. {t}" for i, t in enumerate(_d_uniq))
-    _force_g = False
+    _force = False
+    ok = False
 
     for attempt in range(retries + 1):
         if not _gigachat_available():
             break
-        force = " ВАЖНО: переведи каждую строку." if _force_g else ""
-        prompt = f"{ctx_block}{glossary_block}\nПереведи на язык «{LANGUAGES.get(target_lang, target_lang)}». Сохраняй стиль.{force} Отвечай строго «1. <текст>».\n\n{numbered}"
+        force_note = " ВАЖНО: переведи каждую строку." if _force else ""
+        prompt = (
+            f"{ctx_block}{glossary_block}\n"
+            f"Переведи на язык «{LANGUAGES.get(target_lang, target_lang)}». "
+            f"Сохраняй стиль, имена, термины.{force_note} "
+            f"Отвечай строго «1. <текст>».\n\n{numbered}"
+        )
         async with _giga_sem:
             try:
-                resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты переводчик субтитров."}, {"role": "user", "content": prompt}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}}), timeout=30.0)
+                resp = await asyncio.wait_for(
+                    cloudru_client.chat.completions.create(
+                        model=GIGACHAT_MODEL,
+                        messages=[
+                            {"role": "system", "content": "Ты профессиональный переводчик субтитров."},
+                            {"role": "user", "content": prompt},
+                        ],
+                        temperature=0.3,
+                        max_tokens=2500,
+                        extra_body={"provider": {"sort": GIGACHAT_SORT}},
+                    ),
+                    timeout=30.0,
+                )
                 out = _parse_numbered_lines(resp.choices[0].message.content or "", len(_d_uniq))
-                if out is not None:
-                    noop = sum(1 for a, b in zip(_d_uniq, out) if a.strip() == b.strip()) / max(1, len(_d_uniq))
+                if out is not None and len(out) == len(_d_uniq):
+                    noop = sum(
+                        1 for a, b in zip(_d_uniq, out) if a.strip() == b.strip()
+                    ) / max(1, len(_d_uniq))
                     if noop > 0.85 and attempt < retries:
-                        _force_g = True
+                        _force = True
                         continue
                     _breaker_gigachat.record_success()
-                    for o, t in zip(_d_uniq, out):
-                        if t:
-                            cache_set(o, "auto", target_lang, "gigachat", t)
+                    for orig, tr in zip(_d_uniq, out):
+                        if tr:
+                            cache_set(orig, "auto", target_lang, "gigachat", tr)
                     _d_tr = dict(enumerate(out))
-                    return [(_d_cache.get(t) if _d_pos[i] == -2 else (t if _d_pos[i] in (-1, -3) else _d_tr.get(_d_pos[i], t))) for i, t in enumerate(texts)]
+                    _d_res = [
+                        (
+                            _d_cache.get(t) if _d_pos[i] == -2
+                            else (t if _d_pos[i] in (-1, -3) else _d_tr.get(_d_pos[i], t))
+                        )
+                        for i, t in enumerate(texts)
+                    ]
+                    ok = True
+                    return _d_res
             except asyncio.TimeoutError:
                 _mark_gigachat_dead("batch timeout", 300)
                 break
@@ -689,10 +935,20 @@ async def translate_gigachat_batch(texts: List[str], target_lang: str, context: 
                 log.warning("GigaChat fail: %s", e)
         if attempt < retries:
             await asyncio.sleep(0.5)
+
+    if not ok and yandexgpt_client and not _yandex_blocked():
+        log.warning("GigaChat failed — fallback YandexGPT (%d lines)", len(texts))
+        return await translate_yandexgpt_batch(texts, target_lang, context, glossary)
     return [_d_cache.get(t, t) for t in texts]
 
 
-async def translate_gigachat_polish_batch(originals: List[str], base_translations: List[str], target_lang: str, glossary: Optional[Dict[str, str]] = None, retries: int = 0) -> List[str]:
+async def translate_gigachat_polish_batch(
+    originals: List[str],
+    base_translations: List[str],
+    target_lang: str,
+    glossary: Optional[Dict[str, str]] = None,
+    retries: int = 0,
+) -> List[str]:
     if not cloudru_client or not base_translations or not _gigachat_available():
         return base_translations
     glossary_block = ""
@@ -700,15 +956,30 @@ async def translate_gigachat_polish_batch(originals: List[str], base_translation
         rules = "\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
         glossary_block = f"\nГлоссарий: {rules}"
     numbered = "\n".join(f"{i+1}. {b}" for i, b in enumerate(base_translations))
-    prompt = f"Отредактируй каждый перевод, сделай естественным, сохрани смысл и имена.{glossary_block}\nВерни строго «1. <текст>».\n\n{numbered}"
+    prompt = (
+        f"Отредактируй каждый перевод, сделай естественным, сохрани смысл и имена."
+        f"{glossary_block}\nВерни строго «1. <текст>».\n\n{numbered}"
+    )
     for attempt in range(retries + 1):
         if not _gigachat_available():
             break
         async with _giga_sem:
             try:
-                resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты редактор субтитров."}, {"role": "user", "content": prompt}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}}), timeout=20.0)
+                resp = await asyncio.wait_for(
+                    cloudru_client.chat.completions.create(
+                        model=GIGACHAT_MODEL,
+                        messages=[
+                            {"role": "system", "content": "Ты редактор субтитров."},
+                            {"role": "user", "content": prompt},
+                        ],
+                        temperature=0.3,
+                        max_tokens=2500,
+                        extra_body={"provider": {"sort": GIGACHAT_SORT}},
+                    ),
+                    timeout=20.0,
+                )
                 out = _parse_numbered_lines(resp.choices[0].message.content or "", len(base_translations))
-                if out is not None:
+                if out is not None and len(out) == len(base_translations):
                     _breaker_hybrid.record_success()
                     return out
             except asyncio.TimeoutError:
@@ -726,14 +997,35 @@ async def translate_gigachat_polish_batch(originals: List[str], base_translation
     return base_translations
 
 
-async def translate_hybrid(text: str, target_lang: str, context: Optional[List[str]] = None, glossary: Optional[Dict[str, str]] = None) -> str:
+async def translate_gigachat_single(
+    text: str,
+    target_lang: str,
+    context: Optional[List[str]] = None,
+    glossary: Optional[Dict[str, str]] = None,
+) -> str:
+    if not text.strip():
+        return text
+    cached = cache_get(text, "auto", target_lang, "gigachat")
+    if cached is not None:
+        return cached
+    res = await translate_gigachat_batch([text], target_lang, context, glossary)
+    out = res[0] if res else text
+    if out and out != text:
+        cache_set(text, "auto", target_lang, "gigachat", out)
+    return out
+
+
+async def translate_hybrid(
+    text: str,
+    target_lang: str,
+    context: Optional[List[str]] = None,
+    glossary: Optional[Dict[str, str]] = None,
+) -> str:
     if not text.strip():
         return text
     cached = cache_get(text, "auto", target_lang, "hybrid")
     if cached is not None:
         return cached
-    if not yandexgpt_client or _breaker_yandex.is_open():
-        return await translate_yandexgpt(text, target_lang, glossary)
     base = await translate_yandexgpt(text, target_lang, glossary)
     if base == text or not _gigachat_available():
         return base
@@ -741,10 +1033,25 @@ async def translate_hybrid(text: str, target_lang: str, context: Optional[List[s
     if glossary:
         rules = "\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
         glossary_block = f"\nГлоссарий: {rules}"
-    polish = f"Отредактируй перевод субтитра, сделай естественным.{glossary_block}\nОригинал: {text}\nМашинный перевод: {base}"
+    polish = (
+        f"Отредактируй перевод субтитра, сделай естественным.{glossary_block}\n"
+        f"Оригинал: {text}\nМашинный перевод: {base}"
+    )
     async with _giga_sem:
         try:
-            resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты редактор субтитров."}, {"role": "user", "content": polish}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}}), timeout=20.0)
+            resp = await asyncio.wait_for(
+                cloudru_client.chat.completions.create(
+                    model=GIGACHAT_MODEL,
+                    messages=[
+                        {"role": "system", "content": "Ты редактор субтитров."},
+                        {"role": "user", "content": polish},
+                    ],
+                    temperature=0.3,
+                    max_tokens=2500,
+                    extra_body={"provider": {"sort": GIGACHAT_SORT}},
+                ),
+                timeout=20.0,
+            )
             out = (resp.choices[0].message.content or "").strip() or base
             _breaker_hybrid.record_success()
             cache_set(text, "auto", target_lang, "hybrid", out)
@@ -755,6 +1062,9 @@ async def translate_hybrid(text: str, target_lang: str, context: Optional[List[s
             return base
 
 
+# ============================================================
+# QC / utils
+# ============================================================
 def calculate_cps(text: str, duration_ms: float) -> float:
     return len(text) / (duration_ms / 1000.0) if duration_ms > 0 else 0.0
 
@@ -787,12 +1097,18 @@ def detect_duplicates(rows: List[dict]) -> Dict[str, List[int]]:
             else:
                 seen[t_k] = o_k
         prev = t_k
-    return {"same_translation_diff_origin": same, "consecutive_duplicates": consec, "untranslated_literal": literal}
+    return {
+        "same_translation_diff_origin": same,
+        "consecutive_duplicates": consec,
+        "untranslated_literal": literal,
+    }
 
 
 def _mark_duplicates(rows: List[dict]) -> None:
     dups = detect_duplicates(rows)
-    s1, s2, s3 = set(dups["same_translation_diff_origin"]), set(dups["consecutive_duplicates"]), set(dups["untranslated_literal"])
+    s1 = set(dups["same_translation_diff_origin"])
+    s2 = set(dups["consecutive_duplicates"])
+    s3 = set(dups["untranslated_literal"])
     for r in rows:
         idx = r["index"]
         r["is_translation_dup"] = idx in s1
@@ -840,7 +1156,7 @@ def auto_wrap(text: str, max_chars: int = 42, is_ass: bool = False) -> str:
     if not pos:
         return text
     sep = "\\N" if is_ass else "\n"
-    return text[:pos] + sep + text[pos+1:].lstrip()
+    return text[:pos] + sep + text[pos + 1:].lstrip()
 
 
 def strip_ass_tags(t):
@@ -992,7 +1308,7 @@ def parse_lrc(text):
             end = line.find("]", pos)
             if end == -1:
                 break
-            p = _parse_ts_token(line[pos:end+1])
+            p = _parse_ts_token(line[pos:end + 1])
             if p is None:
                 break
             times.append(p[0])
@@ -1085,7 +1401,12 @@ def check_line(text, max_chars, is_lrc=False):
     warnings = [f"Строка длиной {len(l)} > {max_chars}" for l in lines if len(l) > max_chars]
     if not is_lrc and len(lines) > 2:
         warnings.append(f"{len(lines)} строк (>2)")
-    return {"too_long": any(len(l) > max_chars for l in lines), "max_line": max((len(l) for l in lines), default=0), "lines": len(lines), "warnings": warnings}
+    return {
+        "too_long": any(len(l) > max_chars for l in lines),
+        "max_line": max((len(l) for l in lines), default=0),
+        "lines": len(lines),
+        "warnings": warnings,
+    }
 
 
 def _bilingual_sep(ext):
@@ -1102,6 +1423,9 @@ def _cd_header(filename):
     return f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(filename)}'
 
 
+# ============================================================
+# Task
+# ============================================================
 @dataclass
 class Task:
     status: str = "pending"
@@ -1177,7 +1501,10 @@ def cleanup_tasks():
         _cleanup_output(TASKS[k].output_path)
         TASKS.pop(k, None)
     if len(TASKS) > MAX_TASKS:
-        finished = sorted([k for k, v in TASKS.items() if v.status in ("done", "error")], key=lambda k: TASKS[k].started_at)
+        finished = sorted(
+            [k for k, v in TASKS.items() if v.status in ("done", "error")],
+            key=lambda k: TASKS[k].started_at,
+        )
         for k in finished[:len(TASKS) - MAX_TASKS]:
             _cleanup_output(TASKS[k].output_path)
             TASKS.pop(k, None)
@@ -1207,6 +1534,9 @@ def _current_file_name(task: Task) -> str:
     return task.file_ranges[-1][0] if task.file_ranges else ""
 
 
+# ============================================================
+# Parsing / retiming
+# ============================================================
 def parse_file_to_events(raw, name):
     ext = "." + name.rsplit(".", 1)[-1].lower()
     text, enc, converted = decode_bytes_detailed(raw)
@@ -1259,7 +1589,7 @@ def retime_events(events: list) -> Tuple[int, Dict[int, Tuple[float, float]]]:
         if needed <= 0:
             continue
         if i + 1 < len(sorted_events):
-            next_start = sorted_events[i+1].start
+            next_start = sorted_events[i + 1].start
             max_extra = (next_start - ev.end).total_seconds() - (MIN_GAP_MS / 1000.0)
         else:
             max_extra = needed
@@ -1273,13 +1603,22 @@ def retime_events(events: list) -> Tuple[int, Dict[int, Tuple[float, float]]]:
     return retimed, info
 
 
-async def translate_parsed(parsed, ext, target_lang, output_format, task, offset, grand_total, bilingual, glossary):
+# ============================================================
+# Translation core
+# ============================================================
+async def translate_parsed(
+    parsed, ext, target_lang, output_format,
+    task: Task, offset, grand_total, bilingual, glossary,
+):
     engine = task.engine
     max_chars = MAX_CHARS.get(ext, 42)
     rows = []
     log.info("Start: engine=%s target=%s ext=%s items=%d", engine, target_lang, ext, len(parsed))
 
-    batch_size = GIGACHAT_BATCH_SIZE if engine == "gigachat" else (YANDEX_BATCH_SIZE if engine == "yandexgpt" else GIGACHAT_BATCH_SIZE)
+    batch_size = (
+        GIGACHAT_BATCH_SIZE if engine == "gigachat"
+        else (YANDEX_BATCH_SIZE if engine == "yandexgpt" else YANDEX_BATCH_SIZE)
+    )
     batch_sem = asyncio.Semaphore(BATCH_CONCURRENCY)
 
     async def run_batch(chunk_originals, uid_list, uid_to_tr):
@@ -1289,7 +1628,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
             res = await translate_yandexgpt_batch(chunk_originals, target_lang, None, glossary)
         elif engine == "gigachat":
             res = await translate_gigachat_batch(chunk_originals, target_lang, None, glossary)
-        else:
+        else:  # hybrid
             base = await translate_yandexgpt_batch(chunk_originals, target_lang, None, glossary)
             if _gigachat_available():
                 res = await translate_gigachat_polish_batch(chunk_originals, base, target_lang, glossary)
@@ -1329,11 +1668,15 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
 
         uid_to_trans: Dict[int, str] = {}
         if uniq_texts:
-            batches = [list(range(i, min(i + batch_size, len(uniq_texts)))) for i in range(0, len(uniq_texts), batch_size)]
-            done_counter = [local_done]
+            batches = [
+                list(range(i, min(i + batch_size, len(uniq_texts))))
+                for i in range(0, len(uniq_texts), batch_size)
+            ]
 
-            async def wrapped(uids):
+            async def wrapped_lrc(uids):
                 nonlocal local_done
+                if task.cancelled:
+                    raise TaskCancelled()
                 async with batch_sem:
                     chunk = [uniq_texts[u] for u in uids]
                     await run_batch(chunk, uids, uid_to_trans)
@@ -1342,7 +1685,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
                     task.total = grand_total
                     task.message = f"Переводим LRC: {task.progress} из {task.total}"
 
-            tasks_list = [asyncio.create_task(wrapped(b)) for b in batches]
+            tasks_list = [asyncio.create_task(wrapped_lrc(b)) for b in batches]
             try:
                 await asyncio.gather(*tasks_list)
             except BaseException:
@@ -1364,23 +1707,51 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
             precs = item.get("precisions", [2] * len(item["times"]))
             ts_strs = [_ms_to_lrc_ts(t, p) for t, p in zip(item["times"], precs)]
             cps = calculate_cps(translated, 3000)
-            gloss_applied = bool(glossary) and any(s.lower() in originals[i].lower() and t.lower() in translated.lower() for s, t in (glossary or {}).items())
-            rows.append({"index": offset + i, "time": ", ".join(s.strip("[]") for s in ts_strs), "original": originals[i], "translated": translated, "too_long": chk["too_long"], "max_line": chk["max_line"], "warnings": chk["warnings"], "cps": round(cps, 1), "cps_flag": "fast" if cps > CPS_MAX else ("slow" if cps < CPS_MIN else None), "cps_before": None, "cps_after": round(cps, 1), "untranslated": detect_untranslated(translated, target_lang), "fallback": item.get("_fallback", False), "duplicate": False, "is_literal_dup": False, "is_consecutive_dup": False, "is_translation_dup": False, "retimed": False, "glossary_applied": gloss_applied})
+            gloss_applied = bool(glossary) and any(
+                s.lower() in originals[i].lower() and t.lower() in translated.lower()
+                for s, t in (glossary or {}).items()
+            )
+            rows.append({
+                "index": offset + i,
+                "time": ", ".join(s.strip("[]") for s in ts_strs),
+                "original": originals[i],
+                "translated": translated,
+                "too_long": chk["too_long"],
+                "max_line": chk["max_line"],
+                "warnings": chk["warnings"],
+                "cps": round(cps, 1),
+                "cps_flag": "fast" if cps > CPS_MAX else ("slow" if cps < CPS_MIN else None),
+                "cps_before": None,
+                "cps_after": round(cps, 1),
+                "untranslated": detect_untranslated(translated, target_lang),
+                "fallback": item.get("_fallback", False),
+                "duplicate": False,
+                "is_literal_dup": False,
+                "is_consecutive_dup": False,
+                "is_translation_dup": False,
+                "retimed": False,
+                "glossary_applied": gloss_applied,
+            })
         _mark_duplicates(rows)
         task.progress = offset + len(parsed)
 
         if output_format == "txt":
-            out = "\n".join((f"{item.get('original','')}\n{item['text']}" if bilingual else item["text"]) for item in parsed if item["text"].strip())
+            out = "\n".join(
+                (f"{item.get('original','')}\n{item['text']}" if bilingual else item["text"])
+                for item in parsed if item["text"].strip()
+            )
         else:
             out = compose_lrc(parsed, bilingual=bilingual)
         return out, rows, parsed
 
+    # SRT/ASS/VTT/SUB
     subs = parsed
     events = [e for e in subs if e.text.strip()]
     speaker_map: Dict[int, str] = {}
     originals: List[str] = []
     protected: List[str] = []
     tags_per_event: List[List[str]] = []
+
     for i, ev in enumerate(events):
         sp, clean = extract_speaker(strip_ass_tags(ev.text))
         if sp:
@@ -1389,6 +1760,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
         p, tags = protect_tags(ev.text)
         protected.append(p)
         tags_per_event.append(tags)
+
     task.tags_before += sum(len(t) for t in tags_per_event)
 
     uniq_texts: List[str] = []
@@ -1420,7 +1792,10 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
 
     uid_to_trans: Dict[int, str] = {}
     if uniq_texts:
-        batches = [list(range(i, min(i + batch_size, len(uniq_texts)))) for i in range(0, len(uniq_texts), batch_size)]
+        batches = [
+            list(range(i, min(i + batch_size, len(uniq_texts))))
+            for i in range(0, len(uniq_texts), batch_size)
+        ]
 
         async def wrapped_sub(uids):
             nonlocal local_done
@@ -1476,13 +1851,40 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
         cps = calculate_cps(clean_t, dur_ms)
         chk = check_line(clean_t, max_chars)
         rti = retimed_info.get(id(ev))
-        gloss_applied = bool(glossary) and any(s.lower() in originals[i].lower() and t.lower() in clean_t.lower() for s, t in (glossary or {}).items())
-        rows.append({"index": offset + i, "time": f"{_fmt_td(ev_start)} → {_fmt_td(ev_end)}", "original": originals[i], "translated": clean_t, "too_long": chk["too_long"], "max_line": chk["max_line"], "warnings": chk["warnings"], "cps": round(cps, 1), "cps_flag": "fast" if cps > CPS_MAX else ("slow" if cps < CPS_MIN else None), "cps_before": rti[0] if rti else None, "cps_after": rti[1] if rti else round(cps, 1), "untranslated": detect_untranslated(clean_t, target_lang), "fallback": getattr(ev, "_fallback", False), "duplicate": False, "is_literal_dup": False, "is_consecutive_dup": False, "is_translation_dup": False, "retimed": rti is not None, "glossary_applied": gloss_applied, "duration_ms": round(dur_ms)})
+        gloss_applied = bool(glossary) and any(
+            s.lower() in originals[i].lower() and t.lower() in clean_t.lower()
+            for s, t in (glossary or {}).items()
+        )
+        rows.append({
+            "index": offset + i,
+            "time": f"{_fmt_td(ev_start)} → {_fmt_td(ev_end)}",
+            "original": originals[i],
+            "translated": clean_t,
+            "too_long": chk["too_long"],
+            "max_line": chk["max_line"],
+            "warnings": chk["warnings"],
+            "cps": round(cps, 1),
+            "cps_flag": "fast" if cps > CPS_MAX else ("slow" if cps < CPS_MIN else None),
+            "cps_before": rti[0] if rti else None,
+            "cps_after": rti[1] if rti else round(cps, 1),
+            "untranslated": detect_untranslated(clean_t, target_lang),
+            "fallback": getattr(ev, "_fallback", False),
+            "duplicate": False,
+            "is_literal_dup": False,
+            "is_consecutive_dup": False,
+            "is_translation_dup": False,
+            "retimed": rti is not None,
+            "glossary_applied": gloss_applied,
+            "duration_ms": round(dur_ms),
+        })
     _mark_duplicates(rows)
     task.progress = offset + len(events)
 
     if output_format == "txt":
-        out = "\n".join((f"{r['original']}\n{r['translated']}" if bilingual else r["translated"]) for r in rows)
+        out = "\n".join(
+            (f"{r['original']}\n{r['translated']}" if bilingual else r["translated"])
+            for r in rows
+        )
         return out, rows, subs
 
     out_subs = None
@@ -1507,44 +1909,71 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
     return out, rows, subs
 
 
+# ============================================================
+# QC report
+# ============================================================
 def build_qc_report(task: Task) -> str:
     rows = task.structured
-    lines = ["=" * 60, "ОТЧЁТ О КАЧЕСТВЕ", "=" * 60, f"Дата: {datetime.now().strftime('%Y-%m-%d %H:%M')}", f"Движок: {task.engine}", f"Формат: {task.ext}", f"Файл: {task.filename}", f"Всего реплик: {len(rows)}"]
+    lines = [
+        "=" * 60, "ОТЧЁТ О КАЧЕСТВЕ", "=" * 60,
+        f"Дата: {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+        f"Движок: {task.engine}",
+        f"Формат: {task.ext}",
+        f"Файл: {task.filename}",
+        f"Всего реплик: {len(rows)}",
+    ]
     if task.encoding_info:
         enc = task.encoding_info.get("encoding", "?")
         conv = task.encoding_info.get("converted", False)
         lines.append(f"Кодировка: {enc}" + (" (UTF-8)" if conv else ""))
     lines.append("")
+
     cps_values = [r["cps"] for r in rows if r.get("cps", 0) > 0]
     if cps_values:
         avg = sum(cps_values) / len(cps_values)
         fast = sum(1 for r in rows if r.get("cps_flag") == "fast")
         slow = sum(1 for r in rows if r.get("cps_flag") == "slow")
-        lines += ["── TIMING ──", f"Средний CPS: {avg:.1f}", f"Быстро (>{CPS_MAX}): {fast}", f"Медленно (<{CPS_MIN}): {slow}"]
+        lines += [
+            "── TIMING ──",
+            f"Средний CPS: {avg:.1f}",
+            f"Быстро (>{CPS_MAX}): {fast}",
+            f"Медленно (<{CPS_MIN}): {slow}",
+        ]
         if task.retimed > 0:
             lines.append(f"✓ Удлинено: {task.retimed}")
         lines.append("")
+
     if task.auto_wrapped > 0:
         lines += ["── AUTO-WRAP ──", f"Перенесено: {task.auto_wrapped}", ""]
+
     untr = [r for r in rows if r.get("untranslated")]
     if untr:
         lines.append(f"── НЕПЕРЕВЕДЁННЫЕ: {len(untr)} ──")
         for r in untr[:10]:
             lines.append(f"  #{r['index']+1}: {r['translated'][:60]}")
         lines.append("")
+
     fb = [r for r in rows if r.get("fallback")]
     if fb:
         lines.append(f"── СБОЙ ДВИЖКА: {len(fb)} ──")
         for r in fb[:10]:
             lines.append(f"  #{r['index']+1}: {r['translated'][:60]}")
         lines.append("")
+
     if task.tags_before > 0:
         lines.append("── ASS HEALTH ──")
         lines.append(f"Тегов до: {task.tags_before}, после: {task.tags_after}")
-        lines.append("✓ Все сохранены" if task.styles_preserved else f"⚠ Потеряно: {task.tags_before - task.tags_after}")
+        lines.append(
+            "✓ Все сохранены" if task.styles_preserved
+            else f"⚠ Потеряно: {task.tags_before - task.tags_after}"
+        )
         lines.append("")
+
     lines.append("=" * 60)
-    issue_idx = {r["index"] for r in rows if r.get("too_long") or r.get("untranslated") or r.get("fallback") or r.get("duplicate")}
+    issue_idx = {
+        r["index"] for r in rows
+        if r.get("too_long") or r.get("untranslated") or r.get("fallback") or r.get("duplicate")
+    }
     total = len(issue_idx) + (0 if task.styles_preserved else 1)
     lines.append("✓ Проблем нет" if total == 0 else f"⚠ Проблем: {total}")
     lines.append("=" * 60)
@@ -1566,6 +1995,7 @@ def build_qc_html(task: Task) -> str:
     fb_count = sum(1 for r in rows if r.get("fallback"))
     if fb_count:
         issues.append(f"Сбой движка: {fb_count}")
+
     rows_html = []
     for r in rows:
         cls = ""
@@ -1588,15 +2018,51 @@ def build_qc_html(task: Task) -> str:
             flags.append("<span class='b b-y'>не переведено</span>")
         if r.get("glossary_applied"):
             flags.append("<span class='b b-g'>глоссарий</span>")
-        rows_html.append(f"<tr class='{cls}'><td>{r['index']+1}</td><td class='ts'>{r['time']}</td><td>{r['original'][:200]}</td><td>{r['translated'][:200]}<br>{' '.join(flags)}</td></tr>")
+        rows_html.append(
+            f"<tr class='{cls}'><td>{r['index']+1}</td><td class='ts'>{r['time']}</td>"
+            f"<td>{r['original'][:200]}</td><td>{r['translated'][:200]}<br>{' '.join(flags)}</td></tr>"
+        )
+
     return f"""<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><title>QC — {task.filename}</title>
-<style>body{{font-family:-apple-system,sans-serif;background:#f7f8fb;padding:20px;color:#0f172a;max-width:1200px;margin:0 auto}}h1{{font-size:22px;margin-bottom:12px}}.summary{{background:#fff;border-radius:12px;padding:16px;margin-bottom:16px}}.summary div{{font-size:14px;margin:6px 0}}.summary .k{{color:#64748b;display:inline-block;min-width:220px}}table{{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden;font-size:13px}}th{{background:#f8fafc;padding:10px;text-align:left;border-bottom:1px solid #e2e8f0}}td{{padding:8px 10px;border-bottom:1px solid #e2e8f0;vertical-align:top}}.ts{{color:#64748b;font-family:monospace;font-size:11px;white-space:nowrap}}.row-fast{{background:#fef2f2}}.row-fallback{{background:#e0e7ff}}.row-dup{{background:#fef3c7}}.row-untr{{background:#fce7f3}}.b{{display:inline-block;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:600;margin-right:4px}}.b-r{{background:#fee2e2;color:#dc2626}}.b-p{{background:#ddd6fe;color:#5b21b6}}.b-y{{background:#fef3c7;color:#92400e}}.b-g{{background:#d1fae5;color:#065f46}}.issues{{background:#fff3cd;border:1px solid #ffc107;border-radius:8px;padding:10px;margin-bottom:16px}}</style></head><body>
+<style>
+body{{font-family:-apple-system,sans-serif;background:#f7f8fb;padding:20px;color:#0f172a;max-width:1200px;margin:0 auto}}
+h1{{font-size:22px;margin-bottom:12px}}
+.summary{{background:#fff;border-radius:12px;padding:16px;margin-bottom:16px}}
+.summary div{{font-size:14px;margin:6px 0}}
+.summary .k{{color:#64748b;display:inline-block;min-width:220px}}
+table{{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden;font-size:13px}}
+th{{background:#f8fafc;padding:10px;text-align:left;border-bottom:1px solid #e2e8f0}}
+td{{padding:8px 10px;border-bottom:1px solid #e2e8f0;vertical-align:top}}
+.ts{{color:#64748b;font-family:monospace;font-size:11px;white-space:nowrap}}
+.row-fast{{background:#fef2f2}}
+.row-fallback{{background:#e0e7ff}}
+.row-dup{{background:#fef3c7}}
+.row-untr{{background:#fce7f3}}
+.b{{display:inline-block;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:600;margin-right:4px}}
+.b-r{{background:#fee2e2;color:#dc2626}}
+.b-p{{background:#ddd6fe;color:#5b21b6}}
+.b-y{{background:#fef3c7;color:#92400e}}
+.b-g{{background:#d1fae5;color:#065f46}}
+.issues{{background:#fff3cd;border:1px solid #ffc107;border-radius:8px;padding:10px;margin-bottom:16px}}
+</style></head><body>
 <h1>QC: {task.filename}</h1>
-<div class="summary"><div><span class="k">Движок:</span><strong>{task.engine}</strong></div><div><span class="k">Формат:</span><strong>{task.ext}</strong></div><div><span class="k">Всего реплик:</span><strong>{len(rows)}</strong></div><div><span class="k">Средний CPS:</span><strong>{cps.get('avg', 0)}</strong></div><div><span class="k">Retimed:</span><strong>{cps.get('retimed', 0)}</strong></div><div><span class="k">Кодировка:</span><strong>{enc.get('encoding', '?')}</strong></div><div><span class="k">Сбой движка:</span><strong>{fb_count}</strong></div></div>
+<div class="summary">
+<div><span class="k">Движок:</span><strong>{task.engine}</strong></div>
+<div><span class="k">Формат:</span><strong>{task.ext}</strong></div>
+<div><span class="k">Всего реплик:</span><strong>{len(rows)}</strong></div>
+<div><span class="k">Средний CPS:</span><strong>{cps.get('avg', 0)}</strong></div>
+<div><span class="k">Retimed:</span><strong>{cps.get('retimed', 0)}</strong></div>
+<div><span class="k">Кодировка:</span><strong>{enc.get('encoding', '?')}</strong></div>
+<div><span class="k">Сбой движка:</span><strong>{fb_count}</strong></div>
+</div>
 {f"<div class='issues'>{'<br>'.join(issues)}</div>" if issues else ""}
-<table><thead><tr><th>#</th><th>Тайм-код</th><th>Оригинал</th><th>Перевод</th></tr></thead><tbody>{''.join(rows_html)}</tbody></table></body></html>"""
+<table><thead><tr><th>#</th><th>Тайм-код</th><th>Оригинал</th><th>Перевод</th></tr></thead>
+<tbody>{''.join(rows_html)}</tbody></table></body></html>"""
 
 
+# ============================================================
+# Batch worker
+# ============================================================
 async def translate_batch(task_id, files_data, target_lang, output_format, bilingual, engine):
     task = TASKS[task_id]
     tmp_path = None
@@ -1605,6 +2071,7 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
         task.status = "preparing"
         task.engine = engine
         task.message = "Разбираем файл…"
+
         if len(files_data) == 1:
             task.original_bytes = files_data[0][0]
             task.original_filename = files_data[0][1]
@@ -1617,6 +2084,7 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
                     zf.writestr(unique_name(name, used), raw)
             task.original_bytes = buf.getvalue()
             task.original_filename = "originals.zip"
+
         parsed_all = []
         grand_total = 0
         failed = []
@@ -1631,12 +2099,15 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
                 failed.append(str(e))
         if not parsed_all:
             raise ValueError("Ни один файл не удалось разобрать:\n" + "\n".join(failed))
+
         task.total = grand_total
         user_glossary = dict(task.glossary) if task.glossary else {}
         task.glossary = user_glossary
+
         task.status = "translating"
         task.translation_started_at = time.time()
         task.message = "Переводим…"
+
         outputs, all_rows = [], []
         offset = 0
         file_ranges = []
@@ -1644,14 +2115,22 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
             if task.cancelled:
                 raise TaskCancelled()
             file_start = offset
-            out_text, rows, _ = await translate_parsed(parsed, ext, target_lang, output_format, task, offset, grand_total, bilingual, user_glossary or None)
+            out_text, rows, _ = await translate_parsed(
+                parsed, ext, target_lang, output_format,
+                task, offset, grand_total, bilingual, user_glossary or None,
+            )
             outputs.append((name, ext, out_text))
             all_rows.extend(rows)
             offset += len(rows)
             file_ranges.append((name, file_start, offset))
+
         task.file_ranges = file_ranges
         single_ext = parsed_all[0][1] if len(parsed_all) == 1 else ""
-        ass_issues = validate_ass_sections(outputs[0][2]) if single_ext in (".ass", ".ssa") and outputs else []
+        ass_issues = (
+            validate_ass_sections(outputs[0][2])
+            if single_ext in (".ass", ".ssa") and outputs else []
+        )
+
         if len(outputs) == 1:
             name, ext, out = outputs[0]
             base = name.rsplit(".", 1)[0]
@@ -1668,17 +2147,21 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
                     base = name.rsplit(".", 1)[0]
                     out_ext = ".txt" if output_format == "txt" else ext
                     suffix = "_bilingual" if bilingual and output_format != "txt" else ""
-                    fname = unique_name(f"{base}_{target_lang}_{engine}{suffix}{out_ext}", used)
+                    fname = unique_name(
+                        f"{base}_{target_lang}_{engine}{suffix}{out_ext}", used
+                    )
                     zf.writestr(fname, out)
             out_bytes = buf.getvalue()
             if len(out_bytes) > ZIP_MAX_SIZE:
                 raise ValueError(f"Архив больше {ZIP_MAX_SIZE // (1024*1024)} МБ")
             task.filename = f"translated_{target_lang}_{engine}.zip"
+
         fd, tmp_path = tempfile.mkstemp(prefix=f"task_{task_id}_", suffix=".bin")
         with os.fdopen(fd, "wb") as f:
             f.write(out_bytes)
         task.output_path = tmp_path
         tmp_path = None
+
         task.structured = all_rows
         task.structured_total = len(all_rows)
         task.parsed_raw = parsed_all[0][2] if len(parsed_all) == 1 else None
@@ -1687,12 +2170,36 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
         task.bilingual = bilingual
         if task.tags_before > 0:
             task.styles_preserved = (task.tags_before == task.tags_after)
+
         cps_values = [r["cps"] for r in all_rows if r.get("cps", 0) > 0]
-        task.cps_stats = {"avg": round(sum(cps_values) / len(cps_values), 1) if cps_values else 0, "too_fast": sum(1 for r in all_rows if r.get("cps_flag") == "fast"), "too_slow": sum(1 for r in all_rows if r.get("cps_flag") == "slow"), "too_long": sum(1 for r in all_rows if r.get("too_long")), "auto_wrapped": task.auto_wrapped, "retimed": task.retimed, "glossary_applied": sum(1 for r in all_rows if r.get("glossary_applied")), "fallback_count": sum(1 for r in all_rows if r.get("fallback")), "ass_issues": ass_issues, "same_translation_diff_origin": sum(1 for r in all_rows if r.get("is_translation_dup")), "consecutive_duplicates": sum(1 for r in all_rows if r.get("is_consecutive_dup")), "untranslated_literal": sum(1 for r in all_rows if r.get("is_literal_dup"))}
+        task.cps_stats = {
+            "avg": round(sum(cps_values) / len(cps_values), 1) if cps_values else 0,
+            "too_fast": sum(1 for r in all_rows if r.get("cps_flag") == "fast"),
+            "too_slow": sum(1 for r in all_rows if r.get("cps_flag") == "slow"),
+            "too_long": sum(1 for r in all_rows if r.get("too_long")),
+            "auto_wrapped": task.auto_wrapped,
+            "retimed": task.retimed,
+            "glossary_applied": sum(1 for r in all_rows if r.get("glossary_applied")),
+            "fallback_count": sum(1 for r in all_rows if r.get("fallback")),
+            "ass_issues": ass_issues,
+            "same_translation_diff_origin": sum(
+                1 for r in all_rows if r.get("is_translation_dup")
+            ),
+            "consecutive_duplicates": sum(
+                1 for r in all_rows if r.get("is_consecutive_dup")
+            ),
+            "untranslated_literal": sum(
+                1 for r in all_rows if r.get("is_literal_dup")
+            ),
+        }
+
         task.progress = grand_total
         task.status = "done"
         task.message = "Готово" + (f" (ошибок: {len(failed)})" if failed else "")
-        log.info("Done %s: engine=%s retimed=%d fallback=%d lines=%d", task_id, engine, task.retimed, task.cps_stats["fallback_count"], len(all_rows))
+        log.info(
+            "Done %s: engine=%s retimed=%d fallback=%d lines=%d",
+            task_id, engine, task.retimed, task.cps_stats["fallback_count"], len(all_rows),
+        )
     except TaskCancelled:
         if tmp_path and os.path.exists(tmp_path):
             try:
@@ -1714,6 +2221,9 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
         log.exception("Batch %s failed", task_id)
 
 
+# ============================================================
+# Webhook helpers
+# ============================================================
 def _check_yookassa_ip(request):
     fwd = request.headers.get("x-forwarded-for", "")
     ip_str = fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "")
@@ -1732,23 +2242,56 @@ async def _verify_payment(pid):
         return None
 
 
+# ============================================================
+# Endpoints
+# ============================================================
 @app.get("/health")
 async def health():
-    return {"status": "ok", "time": datetime.now().isoformat(), "payments": PAYMENTS_ENABLED, "engines": {"yandexgpt": bool(yandexgpt_client), "gigachat": bool(cloudru_client)}, "model": YC_MODEL, "batch": YANDEX_BATCH_SIZE, "concurrency": YANDEX_CONCURRENCY}
+    return {
+        "status": "ok",
+        "time": datetime.now().isoformat(),
+        "payments": PAYMENTS_ENABLED,
+        "engines": {
+            "yandexgpt": bool(yandexgpt_client),
+            "gigachat": bool(cloudru_client),
+        },
+        "model": YC_MODEL,
+        "batch": YANDEX_BATCH_SIZE,
+        "concurrency": YANDEX_CONCURRENCY,
+    }
 
 
 @app.get("/robots.txt", response_class=PlainTextResponse, include_in_schema=False)
 async def robots_txt():
-    return "\n".join(["User-agent: *", "Disallow: /health", "Disallow: /progress/", "Disallow: /download/", "Disallow: /download-with-edits/", "Disallow: /download-original/", "Disallow: /preview/", "Disallow: /yookassa-webhook/", "Disallow: /qc-report/", "Disallow: /cancel/", "", f"Sitemap: {BASE_URL}/sitemap.xml"])
+    return "\n".join([
+        "User-agent: *",
+        "Disallow: /health",
+        "Disallow: /progress/",
+        "Disallow: /download/",
+        "Disallow: /download-with-edits/",
+        "Disallow: /download-original/",
+        "Disallow: /preview/",
+        "Disallow: /yookassa-webhook/",
+        "Disallow: /qc-report/",
+        "Disallow: /cancel/",
+        "",
+        f"Sitemap: {BASE_URL}/sitemap.xml",
+    ])
 
 
 @app.get("/sitemap.xml", include_in_schema=False)
 async def sitemap_xml():
     today = datetime.now().date().isoformat()
-    parts = ['<?xml version="1.0" encoding="UTF-8"?>', '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">', f'<url><loc>{xml_escape(BASE_URL)}/</loc><lastmod>{today}</lastmod><priority>1.0</priority></url>']
+    parts = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+        f'<url><loc>{xml_escape(BASE_URL)}/</loc><lastmod>{today}</lastmod><priority>1.0</priority></url>',
+    ]
     for p in SEO_PAGES.values():
-        parts.append(f'<url><loc>{xml_escape(BASE_URL + p["path"])}</loc><lastmod>{today}</lastmod><priority>0.8</priority></url>')
-    parts.append('</urlset>')
+        parts.append(
+            f'<url><loc>{xml_escape(BASE_URL + p["path"])}</loc><lastmod>{today}</lastmod><priority>0.8</priority></url>'
+        )
+    parts.append("</urlset>")
     return Response(content="\n".join(parts), media_type="application/xml")
 
 
@@ -1756,7 +2299,10 @@ def ensure_sid(response, sid):
     if sid:
         return sid
     new_sid = uuid.uuid4().hex
-    response.set_cookie("sid", new_sid, max_age=60 * 60 * 24 * 365, httponly=True, samesite="lax", secure=IS_HTTPS)
+    response.set_cookie(
+        "sid", new_sid, max_age=60 * 60 * 24 * 365,
+        httponly=True, samesite="lax", secure=IS_HTTPS,
+    )
     return new_sid
 
 
@@ -1764,7 +2310,20 @@ def ensure_sid(response, sid):
 async def index(request: Request, response: Response, sid: Optional[str] = Cookie(None)):
     sid = ensure_sid(response, sid)
     user = _get_user_readonly(sid) or get_or_create_user(sid)
-    return templates.TemplateResponse("index.html", {"request": request, "languages": LANGUAGES, "engines": ENGINES, "unlimited": is_unlimited(sid), "free_trials_used": user["free_trials_used"], "free_trials_total": FREE_TRIALS, "trials_left": max(0, FREE_TRIALS - user["free_trials_used"]), "canonical_url": f"{BASE_URL}/", "max_files": MAX_FILES_PER_REQUEST, "payments_enabled": PAYMENTS_ENABLED, "yandexgpt_available": bool(yandexgpt_client), "gigachat_available": bool(cloudru_client) and _gigachat_ok})
+    return templates.TemplateResponse("index.html", {
+        "request": request,
+        "languages": LANGUAGES,
+        "engines": ENGINES,
+        "unlimited": is_unlimited(sid),
+        "free_trials_used": user["free_trials_used"],
+        "free_trials_total": FREE_TRIALS,
+        "trials_left": max(0, FREE_TRIALS - user["free_trials_used"]),
+        "canonical_url": f"{BASE_URL}/",
+        "max_files": MAX_FILES_PER_REQUEST,
+        "payments_enabled": PAYMENTS_ENABLED,
+        "yandexgpt_available": bool(yandexgpt_client),
+        "gigachat_available": bool(cloudru_client),
+    })
 
 
 @app.get("/info", response_class=HTMLResponse)
@@ -1779,16 +2338,46 @@ async def seo_landing(fmt: str, request: Request, response: Response, sid: Optio
         raise HTTPException(404)
     sid = ensure_sid(response, sid)
     user = _get_user_readonly(sid) or get_or_create_user(sid)
-    return templates.TemplateResponse("translate_format.html", {"request": request, "languages": LANGUAGES, "engines": ENGINES, "unlimited": is_unlimited(sid), "free_trials_used": user["free_trials_used"], "free_trials_total": FREE_TRIALS, "trials_left": max(0, FREE_TRIALS - user["free_trials_used"]), "canonical_url": BASE_URL + page["path"], "page": page, "seo_pages": SEO_PAGES, "max_files": MAX_FILES_PER_REQUEST, "payments_enabled": PAYMENTS_ENABLED, "yandexgpt_available": bool(yandexgpt_client), "gigachat_available": bool(cloudru_client) and _gigachat_ok})
+    return templates.TemplateResponse("translate_format.html", {
+        "request": request,
+        "languages": LANGUAGES,
+        "engines": ENGINES,
+        "unlimited": is_unlimited(sid),
+        "free_trials_used": user["free_trials_used"],
+        "free_trials_total": FREE_TRIALS,
+        "trials_left": max(0, FREE_TRIALS - user["free_trials_used"]),
+        "canonical_url": BASE_URL + page["path"],
+        "page": page,
+        "seo_pages": SEO_PAGES,
+        "max_files": MAX_FILES_PER_REQUEST,
+        "payments_enabled": PAYMENTS_ENABLED,
+        "yandexgpt_available": bool(yandexgpt_client),
+        "gigachat_available": bool(cloudru_client),
+    })
 
 
 @app.post("/start")
 @limiter.limit("20/minute")
-async def start(request: Request, response: Response, files: List[UploadFile] = File(...), target_lang: str = Form(...), output_format: str = Form("original"), bilingual: str = Form("0"), engine: str = Form("yandexgpt"), glossary_json: str = Form("{}"), sid: Optional[str] = Cookie(None)):
+async def start(
+    request: Request,
+    response: Response,
+    files: List[UploadFile] = File(...),
+    target_lang: str = Form(...),
+    output_format: str = Form("original"),
+    bilingual: str = Form("0"),
+    engine: str = Form("yandexgpt"),
+    glossary_json: str = Form("{}"),
+    sid: Optional[str] = Cookie(None),
+):
     cl = request.headers.get("content-length")
     if cl and cl.isdigit() and int(cl) > MAX_CONTENT_LENGTH:
-        raise HTTPException(413, detail={"message": f"Запрос больше {MAX_CONTENT_LENGTH // (1024*1024)} МБ", "action": "split_files"})
+        raise HTTPException(413, detail={
+            "message": f"Запрос больше {MAX_CONTENT_LENGTH // (1024*1024)} МБ",
+            "action": "split_files",
+        })
+
     sid = ensure_sid(response, sid)
+
     if engine not in ENGINES:
         raise HTTPException(400, detail={"message": "Неизвестный движок", "action": "reload"})
     if engine == "yandexgpt" and not yandexgpt_client:
@@ -1800,7 +2389,10 @@ async def start(request: Request, response: Response, files: List[UploadFile] = 
     if not files:
         raise HTTPException(400, detail={"message": "Файлы не выбраны", "action": "upload"})
     if len(files) > MAX_FILES_PER_REQUEST:
-        raise HTTPException(400, detail={"message": f"Максимум {MAX_FILES_PER_REQUEST} файлов", "action": "split_files"})
+        raise HTTPException(400, detail={
+            "message": f"Максимум {MAX_FILES_PER_REQUEST} файлов",
+            "action": "split_files",
+        })
     if target_lang not in LANGUAGES:
         raise HTTPException(400, detail={"message": "Неподдерживаемый язык", "action": "reload"})
     if output_format not in ("original", "txt"):
@@ -1826,13 +2418,19 @@ async def start(request: Request, response: Response, files: List[UploadFile] = 
             raise HTTPException(400, detail={"message": f"{name}: нет расширения", "action": "replace_file"})
         ext = "." + name.rsplit(".", 1)[-1].lower()
         if ext not in SUPPORTED_EXT:
-            raise HTTPException(400, detail={"message": f"{name}: формат не поддерживается", "action": "replace_file"})
+            raise HTTPException(400, detail={
+                "message": f"{name}: формат не поддерживается",
+                "action": "replace_file",
+            })
         raw = await f.read()
         if not raw:
             raise HTTPException(400, detail={"message": f"{name}: пустой файл", "action": "replace_file"})
         if len(raw) > MAX_FILE_SIZE:
             mb = len(raw) / (1024 * 1024)
-            raise HTTPException(413, detail={"message": f"{name}: {mb:.1f} МБ, лимит {MAX_FILE_SIZE // (1024*1024)} МБ", "action": "replace_file"})
+            raise HTTPException(413, detail={
+                "message": f"{name}: {mb:.1f} МБ, лимит {MAX_FILE_SIZE // (1024*1024)} МБ",
+                "action": "replace_file",
+            })
         total_size += len(raw)
         if total_size > MAX_TOTAL_SIZE:
             raise HTTPException(413, detail={"message": "Суммарно >20 МБ", "action": "split_files"})
@@ -1840,14 +2438,25 @@ async def start(request: Request, response: Response, files: List[UploadFile] = 
 
     rough_lines = sum(raw.count(b"\n") for raw, _ in files_data)
     if rough_lines > MAX_INPUT_LINES * 6 * len(files_data):
-        raise HTTPException(400, detail={"message": "Слишком много строк. Разбейте файл.", "action": "split_files"})
+        raise HTTPException(400, detail={
+            "message": "Слишком много строк. Разбейте файл.",
+            "action": "split_files",
+        })
 
     if not is_unlimited(sid):
         if not try_consume_trial(sid):
             if PAYMENTS_ENABLED:
-                raise HTTPException(403, detail={"message": "Бесплатные попытки исчерпаны.", "note": "Файл сохранён.", "action": "pay", "payment_url": "/create-payment"})
+                raise HTTPException(403, detail={
+                    "message": "Бесплатные попытки исчерпаны.",
+                    "note": "Файл сохранён.",
+                    "action": "pay",
+                    "payment_url": "/create-payment",
+                })
             else:
-                raise HTTPException(403, detail={"message": "Попытки исчерпаны. Платежи недоступны.", "action": "wait"})
+                raise HTTPException(403, detail={
+                    "message": "Попытки исчерпаны. Платежи недоступны.",
+                    "action": "wait",
+                })
 
     clear_all_tasks()
     task_id = uuid.uuid4().hex
@@ -1857,17 +2466,36 @@ async def start(request: Request, response: Response, files: List[UploadFile] = 
     if user_glossary:
         new_task.glossary = user_glossary
     TASKS[task_id] = new_task
-    asyncio.create_task(translate_batch(task_id, files_data, target_lang, output_format, is_bilingual, engine))
-    return {"task_id": task_id, "status": "preparing", "message": "Разбираем файл…", "files_count": len(files_data), "total_size_mb": round(total_size / (1024 * 1024), 1), "trials_left": trials_left_for(sid)}
+    asyncio.create_task(
+        translate_batch(task_id, files_data, target_lang, output_format, is_bilingual, engine)
+    )
+    return {
+        "task_id": task_id,
+        "status": "preparing",
+        "message": "Разбираем файл…",
+        "files_count": len(files_data),
+        "total_size_mb": round(total_size / (1024 * 1024), 1),
+        "trials_left": trials_left_for(sid),
+    }
 
 
 @app.post("/start-video")
 @limiter.limit("5/minute")
-async def start_video(request: Request, response: Response, file: UploadFile = File(...), target_lang: str = Form(...), output_format: str = Form("original"), bilingual: str = Form("0"), engine: str = Form("yandexgpt"), sid: Optional[str] = Cookie(None)):
+async def start_video(
+    request: Request,
+    response: Response,
+    file: UploadFile = File(...),
+    target_lang: str = Form(...),
+    output_format: str = Form("original"),
+    bilingual: str = Form("0"),
+    engine: str = Form("yandexgpt"),
+    sid: Optional[str] = Cookie(None),
+):
     cl = request.headers.get("content-length")
     if cl and cl.isdigit() and int(cl) > MAX_VIDEO_SIZE + 5 * 1024 * 1024:
         raise HTTPException(413, detail={"message": "Видео слишком большое", "action": "replace_file"})
     sid = ensure_sid(response, sid)
+
     if engine not in ENGINES:
         raise HTTPException(400, detail={"message": "Неизвестный движок", "action": "reload"})
     if engine == "yandexgpt" and not yandexgpt_client:
@@ -1876,26 +2504,41 @@ async def start_video(request: Request, response: Response, file: UploadFile = F
         raise HTTPException(503, detail={"message": "GigaChat не настроен", "action": "switch_engine"})
     if engine == "hybrid" and not (yandexgpt_client and cloudru_client):
         raise HTTPException(503, detail={"message": "Гибрид недоступен", "action": "switch_engine"})
+
     name = sanitize_filename(file.filename or "")
     ext = "." + name.rsplit(".", 1)[-1].lower()
     if ext not in VIDEO_AUDIO_EXTS:
-        raise HTTPException(400, detail={"message": f"{name}: нужен видео/аудио", "action": "replace_file"})
+        raise HTTPException(400, detail={
+            "message": f"{name}: нужен видео/аудио",
+            "action": "replace_file",
+        })
     raw = await file.read()
     if not raw:
         raise HTTPException(400, detail={"message": "Пустой файл", "action": "replace_file"})
     if len(raw) > MAX_VIDEO_SIZE:
-        raise HTTPException(413, detail={"message": f"{name}: больше {MAX_VIDEO_SIZE // (1024*1024)} МБ", "action": "replace_file"})
+        raise HTTPException(413, detail={
+            "message": f"{name}: больше {MAX_VIDEO_SIZE // (1024*1024)} МБ",
+            "action": "replace_file",
+        })
+
     try:
         from media_processing import video_to_srt
         srt_bytes, info = await video_to_srt(raw, name, target_lang)
     except Exception as e:
         raise HTTPException(400, detail={"message": f"Распознавание: {e}", "action": "replace_file"})
+
     if not is_unlimited(sid):
         if not try_consume_trial(sid):
             if PAYMENTS_ENABLED:
-                raise HTTPException(403, detail={"message": "Попытки исчерпаны.", "note": "Файл сохранён.", "action": "pay", "payment_url": "/create-payment"})
+                raise HTTPException(403, detail={
+                    "message": "Попытки исчерпаны.",
+                    "note": "Файл сохранён.",
+                    "action": "pay",
+                    "payment_url": "/create-payment",
+                })
             else:
                 raise HTTPException(403, detail={"message": "Попытки исчерпаны.", "action": "wait"})
+
     clear_all_tasks()
     task_id = uuid.uuid4().hex
     base = name.rsplit(".", 1)[0]
@@ -1904,8 +2547,17 @@ async def start_video(request: Request, response: Response, file: UploadFile = F
     new_task.status = "preparing"
     new_task.message = "Разбираем файл…"
     TASKS[task_id] = new_task
-    asyncio.create_task(translate_batch(task_id, files_data, target_lang, output_format, bilingual in ("1", "true", "on"), engine))
-    return {"task_id": task_id, "source": "whisper", "info": info, "status": "preparing", "message": "Распознано…", "trials_left": trials_left_for(sid)}
+    asyncio.create_task(
+        translate_batch(task_id, files_data, target_lang, output_format, bilingual in ("1", "true", "on"), engine)
+    )
+    return {
+        "task_id": task_id,
+        "source": "whisper",
+        "info": info,
+        "status": "preparing",
+        "message": "Распознано…",
+        "trials_left": trials_left_for(sid),
+    }
 
 
 @app.get("/progress/{task_id}")
@@ -1928,13 +2580,28 @@ async def progress(task_id: str, sid: Optional[str] = Cookie(None)):
             cur = (task.progress, task.total, task.status, task.message, task.error, trials_cached)
             if cur != last_sent:
                 last_sent = cur
-                payload = {"type": "update", "status": task.status, "progress": task.progress, "total": task.total, "message": task.message, "error": task.error, "eta": task.get_eta_smart(), "current_file": _current_file_name(task), "trials_left": trials_cached, "rows_done": task.structured_total or len(task.structured)}
+                payload = {
+                    "type": "update",
+                    "status": task.status,
+                    "progress": task.progress,
+                    "total": task.total,
+                    "message": task.message,
+                    "error": task.error,
+                    "eta": task.get_eta_smart(),
+                    "current_file": _current_file_name(task),
+                    "trials_left": trials_cached,
+                    "rows_done": task.structured_total or len(task.structured),
+                }
                 yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
             if task.status in ("done", "error"):
                 break
-            await asyncio.sleep(0.4)
+            await asyncio.sleep(0.35)
 
-    return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/preview/{task_id}")
@@ -1943,11 +2610,44 @@ async def preview(task_id: str, request: Request, sid: Optional[str] = Cookie(No
     task = _check_task(task_id, sid)
     if task.status not in ("translating", "done"):
         raise HTTPException(400, "Не готово")
+
     packet_report = []
     if task.file_ranges and len(task.file_ranges) > 1:
         for n, s, e in task.file_ranges:
-            packet_report.append({"name": n, "lines": e - s, "issues": sum(1 for r in task.structured if s <= r["index"] < e and (r.get("too_long") or r.get("untranslated") or r.get("fallback") or r.get("duplicate")))})
-    return {"task_id": task_id, "ext": task.ext, "bilingual": task.bilingual, "engine": task.engine, "filename": task.filename, "has_original": bool(task.original_bytes), "editable": task.parsed_raw is not None and task.status == "done", "status": task.status, "rows": task.structured[:3000], "rows_total": task.structured_total or len(task.structured), "stats": {"total": len(task.structured), "warnings": sum(1 for r in task.structured if r.get("too_long")), "tags_before": task.tags_before, "tags_after": task.tags_after, "styles_preserved": task.styles_preserved, "lrc_precision": task.ext == LRC_EXT, "cps": task.cps_stats, "glossary": task.glossary, "encoding": task.encoding_info, "packet_report": packet_report}}
+            packet_report.append({
+                "name": n,
+                "lines": e - s,
+                "issues": sum(
+                    1 for r in task.structured
+                    if s <= r["index"] < e
+                    and (r.get("too_long") or r.get("untranslated") or r.get("fallback") or r.get("duplicate"))
+                ),
+            })
+
+    return {
+        "task_id": task_id,
+        "ext": task.ext,
+        "bilingual": task.bilingual,
+        "engine": task.engine,
+        "filename": task.filename,
+        "has_original": bool(task.original_bytes),
+        "editable": task.parsed_raw is not None and task.status == "done",
+        "status": task.status,
+        "rows": task.structured[:3000],
+        "rows_total": task.structured_total or len(task.structured),
+        "stats": {
+            "total": len(task.structured),
+            "warnings": sum(1 for r in task.structured if r.get("too_long")),
+            "tags_before": task.tags_before,
+            "tags_after": task.tags_after,
+            "styles_preserved": task.styles_preserved,
+            "lrc_precision": task.ext == LRC_EXT,
+            "cps": task.cps_stats,
+            "glossary": task.glossary,
+            "encoding": task.encoding_info,
+            "packet_report": packet_report,
+        },
+    }
 
 
 @app.get("/qc-report/{task_id}")
@@ -1960,7 +2660,11 @@ async def qc_report(task_id: str, request: Request, fmt: str = "txt", sid: Optio
         return HTMLResponse(build_qc_html(task))
     report = build_qc_report(task)
     base = task.filename.rsplit(".", 1)[0]
-    return StreamingResponse(io.BytesIO(report.encode("utf-8")), media_type="text/plain", headers={"Content-Disposition": _cd_header(f"QC_{base}.txt")})
+    return StreamingResponse(
+        io.BytesIO(report.encode("utf-8")),
+        media_type="text/plain",
+        headers={"Content-Disposition": _cd_header(f"QC_{base}.txt")},
+    )
 
 
 def _read_output(task: Task) -> bytes:
@@ -1976,7 +2680,11 @@ async def download(task_id: str, request: Request, sid: Optional[str] = Cookie(N
     task = _check_task(task_id, sid)
     if task.status != "done":
         raise HTTPException(400, "Не готово")
-    return StreamingResponse(io.BytesIO(_read_output(task)), media_type="application/octet-stream", headers={"Content-Disposition": _cd_header(task.filename)})
+    return StreamingResponse(
+        io.BytesIO(_read_output(task)),
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": _cd_header(task.filename)},
+    )
 
 
 @app.get("/download-original/{task_id}")
@@ -1985,7 +2693,11 @@ async def download_original(task_id: str, request: Request, sid: Optional[str] =
     task = _check_task(task_id, sid)
     if not task.original_bytes:
         raise HTTPException(404, "Оригинал недоступен")
-    return StreamingResponse(io.BytesIO(task.original_bytes), media_type="application/octet-stream", headers={"Content-Disposition": _cd_header(task.original_filename)})
+    return StreamingResponse(
+        io.BytesIO(task.original_bytes),
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": _cd_header(task.original_filename)},
+    )
 
 
 @app.post("/cancel/{task_id}")
@@ -2008,7 +2720,11 @@ async def download_with_edits(task_id: str, request: Request, sid: Optional[str]
     if cl and cl.isdigit() and int(cl) > MAX_EDITS_SIZE:
         raise HTTPException(413, "Правки слишком большие")
     if task.parsed_raw is None:
-        return StreamingResponse(io.BytesIO(_read_output(task)), media_type="application/octet-stream", headers={"Content-Disposition": _cd_header(task.filename)})
+        return StreamingResponse(
+            io.BytesIO(_read_output(task)),
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": _cd_header(task.filename)},
+        )
     try:
         body = await request.json()
     except Exception:
@@ -2024,6 +2740,7 @@ async def download_with_edits(task_id: str, request: Request, sid: Optional[str]
     time_shift_ms = max(-3600000, min(3600000, time_shift_ms))
 
     ext, parsed, rows, bilingual = task.ext, task.parsed_raw, task.structured, task.bilingual
+
     if ext == LRC_EXT:
         new_lines = []
         for i, item in enumerate(parsed):
@@ -2032,9 +2749,17 @@ async def download_with_edits(task_id: str, request: Request, sid: Optional[str]
             times = list(item["times"])
             if time_shift_ms:
                 times = [max(0, t + time_shift_ms) for t in times]
-            new_lines.append({"times": times, "precisions": item.get("precisions", [2] * len(item["times"])), "text": new_text, "original": rows[i]["original"]})
+            new_lines.append({
+                "times": times,
+                "precisions": item.get("precisions", [2] * len(item["times"])),
+                "text": new_text,
+                "original": rows[i]["original"],
+            })
         if task.output_format == "txt":
-            out = "\n".join((f"{it['original']}\n{it['text']}" if bilingual else it["text"]) for it in new_lines if it["text"].strip())
+            out = "\n".join(
+                (f"{it['original']}\n{it['text']}" if bilingual else it["text"])
+                for it in new_lines if it["text"].strip()
+            )
         else:
             out = compose_lrc(new_lines, bilingual=bilingual)
     else:
@@ -2059,7 +2784,13 @@ async def download_with_edits(task_id: str, request: Request, sid: Optional[str]
             ev.end = _ensure_td(ev.end)
             _ev_to_ms(ev)
         if task.output_format == "txt":
-            out = "\n".join((f"{rows[i]['original']}\n{edits.get(str(i), rows[i]['translated'])}" if bilingual else edits.get(str(i), rows[i]["translated"])) for i in range(len(rows)))
+            out = "\n".join(
+                (
+                    f"{rows[i]['original']}\n{edits.get(str(i), rows[i]['translated'])}"
+                    if bilingual else edits.get(str(i), rows[i]["translated"])
+                )
+                for i in range(len(rows))
+            )
         else:
             out = out_subs.to_string(format_=PYSUBS2_FORMATS[ext])
 
@@ -2067,7 +2798,11 @@ async def download_with_edits(task_id: str, request: Request, sid: Optional[str]
     ext_out = ".txt" if task.output_format == "txt" else ext
     suffix = f"_shift{time_shift_ms:+d}ms" if time_shift_ms else ""
     filename = f"{base}_edited{suffix}{ext_out}" if not task.filename.endswith(".zip") else task.filename
-    return StreamingResponse(io.BytesIO(out.encode("utf-8")), media_type="application/octet-stream", headers={"Content-Disposition": _cd_header(filename)})
+    return StreamingResponse(
+        io.BytesIO(out.encode("utf-8")),
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": _cd_header(filename)},
+    )
 
 
 @app.post("/create-payment")
@@ -2078,12 +2813,18 @@ async def create_payment(request: Request, response: Response, email: str = Form
     sid = ensure_sid(response, sid)
     if email:
         with get_db() as conn:
-            conn.execute("""INSERT INTO users (session_id, email, files_today, day, free_trials_used) VALUES (?, ?, 0, ?, 0) ON CONFLICT(session_id) DO UPDATE SET email = excluded.email""", (sid, email.strip().lower(), datetime.now().date().isoformat()))
+            conn.execute(
+                """INSERT INTO users (session_id, email, files_today, day, free_trials_used)
+                   VALUES (?, ?, 0, ?, 0)
+                   ON CONFLICT(session_id) DO UPDATE SET email = excluded.email""",
+                (sid, email.strip().lower(), datetime.now().date().isoformat()),
+            )
         _invalidate_user(sid)
     if is_unlimited(sid):
         raise HTTPException(400, "Подписка уже есть")
     if _has_active_payment(sid):
         raise HTTPException(429, "Незавершённый платёж")
+
     async with _payment_lock_obj:
         now = time.time()
         if _payment_locks.get(sid, 0) > now:
@@ -2091,9 +2832,31 @@ async def create_payment(request: Request, response: Response, email: str = Form
         _payment_locks[sid] = now + _PAYMENT_LOCK_TTL
         try:
             idempotence_key = f"{sid}:{datetime.now().date().isoformat()}"
-            payment = await asyncio.to_thread(Payment.create, {"amount": {"value": PRICE_RUB, "currency": "RUB"}, "confirmation": {"type": "redirect", "return_url": f"{BASE_URL}/payment-success"}, "capture": True, "description": f"Подписка на {UNLIMITED_DAYS} дней", "metadata": {"session_id": sid}, "receipt": {"customer": {"email": email or "test@test.ru"}, "items": [{"description": "Подписка", "quantity": "1.00", "amount": {"value": PRICE_RUB, "currency": "RUB"}, "vat_code": 1}]}}, idempotence_key)
+            payment = await asyncio.to_thread(
+                Payment.create,
+                {
+                    "amount": {"value": PRICE_RUB, "currency": "RUB"},
+                    "confirmation": {"type": "redirect", "return_url": f"{BASE_URL}/payment-success"},
+                    "capture": True,
+                    "description": f"Подписка на {UNLIMITED_DAYS} дней",
+                    "metadata": {"session_id": sid},
+                    "receipt": {
+                        "customer": {"email": email or "test@test.ru"},
+                        "items": [{
+                            "description": "Подписка",
+                            "quantity": "1.00",
+                            "amount": {"value": PRICE_RUB, "currency": "RUB"},
+                            "vat_code": 1,
+                        }],
+                    },
+                },
+                idempotence_key,
+            )
             with get_db() as conn:
-                conn.execute("INSERT OR IGNORE INTO payments (payment_id, session_id, status, amount) VALUES (?, ?, ?, ?)", (payment.id, sid, payment.status, PRICE_RUB))
+                conn.execute(
+                    "INSERT OR IGNORE INTO payments (payment_id, session_id, status, amount) VALUES (?, ?, ?, ?)",
+                    (payment.id, sid, payment.status, PRICE_RUB),
+                )
             return {"confirmation_url": payment.confirmation.confirmation_url, "payment_id": payment.id}
         finally:
             _payment_locks.pop(sid, None)
@@ -2139,7 +2902,10 @@ async def yookassa_webhook(token: str, request: Request):
         raise HTTPException(400, "Metadata mismatch")
     activate_unlimited(row["session_id"])
     with get_db() as conn:
-        conn.execute("UPDATE payments SET status='succeeded', updated_at=CURRENT_TIMESTAMP WHERE payment_id=?", (pid,))
+        conn.execute(
+            "UPDATE payments SET status='succeeded', updated_at=CURRENT_TIMESTAMP WHERE payment_id=?",
+            (pid,),
+        )
     return {"status": "ok"}
 
 
@@ -2147,9 +2913,15 @@ async def yookassa_webhook(token: str, request: Request):
 async def recover_access(response: Response, email: str = Form(...)):
     email_clean = email.strip().lower()
     with get_db() as conn:
-        row = conn.execute("SELECT session_id FROM users WHERE email = ? AND unlimited_until > ?", (email_clean, datetime.now().isoformat())).fetchone()
+        row = conn.execute(
+            "SELECT session_id FROM users WHERE email = ? AND unlimited_until > ?",
+            (email_clean, datetime.now().isoformat()),
+        ).fetchone()
     if row:
-        response.set_cookie("sid", row["session_id"], max_age=60 * 60 * 24 * 365, httponly=True, samesite="lax", secure=IS_HTTPS)
+        response.set_cookie(
+            "sid", row["session_id"], max_age=60 * 60 * 24 * 365,
+            httponly=True, samesite="lax", secure=IS_HTTPS,
+        )
         _invalidate_user(row["session_id"])
         return {"status": "ok", "message": "Доступ восстановлен!"}
     raise HTTPException(404, "Подписка не найдена")
@@ -2160,7 +2932,10 @@ async def payment_success(request: Request, response: Response, sid: Optional[st
     sid = ensure_sid(response, sid)
     if PAYMENTS_ENABLED and not is_unlimited(sid):
         with get_db() as conn:
-            pending = conn.execute("SELECT payment_id FROM payments WHERE status='pending' AND session_id=? ORDER BY created_at DESC LIMIT 3", (sid,)).fetchall()
+            pending = conn.execute(
+                "SELECT payment_id FROM payments WHERE status='pending' AND session_id=? ORDER BY created_at DESC LIMIT 3",
+                (sid,),
+            ).fetchall()
         for row in pending:
             real = await _verify_payment(row["payment_id"])
             if real and real.status == "succeeded":
