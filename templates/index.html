@@ -39,46 +39,24 @@
   @keyframes textShimmer { 0% { background-position: 0% center; } 100% { background-position: 300% center; } }
 
   #previewCard { padding: 14px; }
-  .qc-toolbar {
-    display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 12px;
-  }
-  .qc-toolbar input[type="search"] {
-    flex: 1 1 180px; min-width: 150px; margin: 0; padding: 10px 12px; font-size: 16px;
-  }
+  .qc-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 12px; }
+  .qc-toolbar input[type="search"] { flex: 1 1 180px; min-width: 150px; margin: 0; padding: 10px 12px; font-size: 16px; }
   .qc-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-  .qc-chip {
-    border: 1px solid var(--border); background: var(--bg); color: var(--text);
-    padding: 7px 11px; border-radius: 999px; font-size: 12px; cursor: pointer; font-weight: 600;
-  }
+  .qc-chip { border: 1px solid var(--border); background: var(--bg); color: var(--text); padding: 7px 11px; border-radius: 999px; font-size: 12px; cursor: pointer; font-weight: 600; }
   .qc-chip.active { background: var(--accent); color: #fff; border-color: var(--accent); }
   .qc-list { display: flex; flex-direction: column; gap: 10px; }
-  .qc-item {
-    border: 1px solid var(--border); border-radius: 12px; padding: 12px; background: var(--card);
-  }
+  .qc-item { border: 1px solid var(--border); border-radius: 12px; padding: 12px; background: var(--card); }
   .qc-item.row-cps-fast { border-color: #fca5a5; background: rgba(239,68,68,0.06); }
   .qc-item.row-duplicate { border-color: #fcd34d; background: rgba(245,158,11,0.07); }
   .qc-item.row-untranslated { border-color: #f9a8d4; background: rgba(236,72,153,0.06); }
   .qc-item.row-fallback { border-color: #c4b5fd; background: rgba(139,92,246,0.07); }
   .qc-item.row-edited { box-shadow: 0 0 0 2px rgba(37,99,235,0.25); }
-  .qc-meta {
-    display: flex; justify-content: space-between; gap: 8px; align-items: center;
-    font-size: 12px; color: var(--muted); margin-bottom: 6px; flex-wrap: wrap;
-  }
+  .qc-meta { display: flex; justify-content: space-between; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); margin-bottom: 6px; flex-wrap: wrap; }
   .qc-num { font-weight: 700; color: var(--text); }
-  .qc-orig {
-    font-size: 13px; color: var(--muted); line-height: 1.45; margin-bottom: 8px;
-    white-space: pre-wrap; word-break: break-word;
-  }
-  .qc-edit {
-    width: 100%; min-height: 64px; padding: 10px 12px; font-size: 16px; line-height: 1.45;
-    border: 1px solid var(--border); border-radius: 10px; background: #fff; color: var(--text);
-    font-family: inherit; resize: vertical; margin: 0;
-  }
+  .qc-orig { font-size: 13px; color: var(--muted); line-height: 1.45; margin-bottom: 8px; white-space: pre-wrap; word-break: break-word; }
+  .qc-edit { width: 100%; min-height: 64px; padding: 10px 12px; font-size: 16px; line-height: 1.45; border: 1px solid var(--border); border-radius: 10px; background: #fff; color: var(--text); font-family: inherit; resize: vertical; margin: 0; }
   .qc-flags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
-  .qc-flag {
-    font-size: 11px; padding: 2px 7px; border-radius: 999px; font-weight: 600;
-    background: #eef2ff; color: #4338ca;
-  }
+  .qc-flag { font-size: 11px; padding: 2px 7px; border-radius: 999px; font-weight: 600; background: #eef2ff; color: #4338ca; }
   .qc-flag.fast { background: #fee2e2; color: #b91c1c; }
   .qc-flag.slow { background: #e0f2fe; color: #0369a1; }
   .qc-flag.dup { background: #fef3c7; color: #92400e; }
@@ -87,18 +65,9 @@
   .qc-flag.gloss { background: #d1fae5; color: #065f46; }
   .qc-flag.edited { background: #dbeafe; color: #1d4ed8; }
   .qc-warn { font-size: 11px; color: #b45309; margin-top: 6px; }
-  .qc-pager {
-    display: flex; justify-content: space-between; align-items: center; gap: 10px;
-    margin: 12px 0 4px; font-size: 13px; color: var(--muted);
-  }
-  .qc-pager button {
-    width: auto; margin: 0; padding: 8px 14px; font-size: 13px; border-radius: 10px;
-  }
-  .qc-actions {
-    position: sticky; bottom: 8px; z-index: 5; display: flex; gap: 8px; flex-wrap: wrap;
-    background: rgba(255,255,255,0.94); padding: 10px; border: 1px solid var(--border);
-    border-radius: 14px; margin-top: 12px; backdrop-filter: blur(6px);
-  }
+  .qc-pager { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 12px 0 4px; font-size: 13px; color: var(--muted); }
+  .qc-pager button { width: auto; margin: 0; padding: 8px 14px; font-size: 13px; border-radius: 10px; }
+  .qc-actions { position: sticky; bottom: 8px; z-index: 5; display: flex; gap: 8px; flex-wrap: wrap; background: rgba(255,255,255,0.94); padding: 10px; border: 1px solid var(--border); border-radius: 14px; margin-top: 12px; backdrop-filter: blur(6px); }
   .qc-actions button { flex: 1 1 140px; width: auto; margin: 0; }
   .qc-top-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
   .qc-top-actions button { width: auto; margin: 0; padding: 8px 12px; font-size: 12px; }
@@ -152,7 +121,7 @@
     <div style="color:#10b981;font-weight:600;font-size:14px">✓ Подписка активна</div>
   {% elif payments_enabled %}
     <div id="emailBlock" style="margin-bottom:10px;">
-      <input type="email" id="payEmail" placeholder="Введите Email (для чека и доступа)" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:16px; text-align:center;">
+      <input type="email" id="payEmail" required placeholder="Введите Email (для чека и доступа)" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:16px; text-align:center;">
     </div>
     <button id="payBtn" type="button" class="pay-btn">Оплатить подписку — 299 ₽</button>
   {% else %}
@@ -166,9 +135,9 @@
 </div>
 
 {% if not unlimited %}
-<div class="trial-counter {% if trials_left == 1 %}low-trials{% endif %}">
+<div class="trial-counter {% if trials_left == 1 %}low-trials{% endif %}" id="trialCounter">
   {% if trials_left > 0 %}
-    Бесплатных попыток осталось: <strong>{{ trials_left }} из {{ free_trials_total }}</strong>
+    Бесплатных попыток осталось: <strong id="trialsLeftStrong">{{ trials_left }} из {{ free_trials_total }}</strong>
   {% else %}
     <strong>Бесплатные попытки исчерпаны.</strong> Оформите подписку в блоке «Услуги и цены» выше.
   {% endif %}
@@ -189,7 +158,7 @@
       {% for key, label in engines.items() %}
         {% set unavailable = (key == 'yandexgpt' and not yandexgpt_available) or (key == 'gigachat' and not gigachat_available) or (key == 'hybrid' and not (yandexgpt_available and gigachat_available)) %}
         <label class="engine-option {% if key == 'yandexgpt' %}selected{% endif %} {% if unavailable %}disabled{% endif %}" data-engine="{{ key }}">
-          <input type="radio" name="engine" value="{{ key }}" {% if key == 'yandexgpt' %}checked{% endif %} {% if unavailable %}{% endif %}>
+          <input type="radio" name="engine" value="{{ key }}" {% if key == 'yandexgpt' %}checked{% endif %} {% if unavailable %}disabled{% endif %}>
           <h4>{% if key == 'yandexgpt' %}🎯 YandexGPT{% elif key == 'gigachat' %}🧠 GigaChat{% else %}⚡ Гибрид{% endif %}</h4>
           <p>{% if key == 'yandexgpt' %}Точность{% elif key == 'gigachat' %}Контекст{% else %}YandexGPT + GigaChat{% endif %}</p>
         </label>
@@ -325,6 +294,7 @@
   const ALLOWED = /\.(srt|ass|ssa|vtt|sub|lrc)$/i;
   const HISTORY_KEY = 'subtitle_task_history_v1';
   const PAGE_SIZE = 40;
+  const FREE_TRIALS_TOTAL = {{ free_trials_total|default(3) }};
 
   const $ = id => document.getElementById(id);
   const drop = $('drop'), fileInput = $('file'), fileList = $('fileList');
@@ -350,14 +320,36 @@
   let currentPage = 0;
   let currentProblemCursor = -1;
 
+  function updateTrialsUI(n) {
+    const counter = $('trialCounter');
+    if (!counter || typeof n !== 'number') return;
+    const strong = $('trialsLeftStrong');
+    if (n > 0) {
+      counter.classList.toggle('low-trials', n === 1);
+      if (strong) strong.textContent = `${n} из ${FREE_TRIALS_TOTAL}`;
+      if (btn) { btn.disabled = false; btn.textContent = 'Перевести'; }
+    } else {
+      counter.innerHTML = '<strong>Бесплатные попытки исчерпаны.</strong> Оформите подписку в блоке «Услуги и цены» выше.';
+      if (btn) { btn.disabled = true; btn.textContent = 'Оформите подписку'; }
+    }
+  }
+
   const setDefaults = () => {
     const saved = JSON.parse(localStorage.getItem('subsSettings') || '{}');
     if (saved.engine) {
       const radio = document.querySelector(`input[name="engine"][value="${saved.engine}"]`);
-      if (radio) {
+      const option = radio?.closest('.engine-option');
+      if (radio && !radio.disabled && option && !option.classList.contains('disabled')) {
         document.querySelectorAll('.engine-option').forEach(o => o.classList.remove('selected'));
         radio.checked = true;
-        radio.closest('.engine-option').classList.add('selected');
+        option.classList.add('selected');
+      } else {
+        const fallback = document.querySelector('input[name="engine"][value="yandexgpt"]');
+        if (fallback && !fallback.disabled) {
+          document.querySelectorAll('.engine-option').forEach(o => o.classList.remove('selected'));
+          fallback.checked = true;
+          fallback.closest('.engine-option').classList.add('selected');
+        }
       }
     }
     if (saved.lang) $('lang').value = saved.lang;
@@ -376,9 +368,11 @@
   document.querySelectorAll('.engine-option').forEach(opt => {
     if (opt.classList.contains('disabled')) return;
     opt.addEventListener('click', () => {
+      const input = opt.querySelector('input');
+      if (!input || input.disabled) return;
       document.querySelectorAll('.engine-option').forEach(o => o.classList.remove('selected'));
       opt.classList.add('selected');
-      opt.querySelector('input').checked = true;
+      input.checked = true;
       saveSettings();
     });
   });
@@ -429,7 +423,7 @@
     const res = await fetch(url, opts);
     if (!res.ok) {
       const e = await res.json().catch(() => ({}));
-      const msg = typeof e.detail === 'object' ? e.detail.message : (e.detail || 'Не удалось скачать');
+      const msg = typeof e.detail === 'object' ? (e.detail.message || 'Не удалось скачать') : (e.detail || 'Не удалось скачать');
       throw new Error(msg);
     }
     const blob = await res.blob();
@@ -500,7 +494,8 @@
         throw new Error(typeof detail === 'object' ? (detail?.message || 'Ошибка') : (detail || 'Ошибка'));
       }
       const data = await res.json();
-      const { task_id, message, files_count, total_size_mb } = data;
+      const { task_id, message, files_count, total_size_mb, trials_left } = data;
+      if (typeof trials_left === 'number') updateTrialsUI(trials_left);
       currentTaskId = task_id;
       const fileInfo = files_count ? ` · ${files_count} файл(ов), ${total_size_mb} МБ` : '';
       setProgress(0, `${message || 'Разбираем'}${fileInfo}`);
@@ -510,6 +505,7 @@
       es.onmessage = async (ev) => {
         let d; try { d = JSON.parse(ev.data); } catch { return; }
         if (d.type && d.type !== "update") return;
+        if (typeof d.trials_left === 'number') updateTrialsUI(d.trials_left);
 
         if (d.status === 'glossary') {
           setIndeterminate(true);
@@ -528,16 +524,16 @@
           cancelBtn.style.display = 'none';
           await loadPreview(task_id);
           saveTaskToHistory(task_id, selected.map(f => f.name).join(', '));
-          btn.disabled = false;
+          if (btn && !btn.textContent.includes('Оформите')) btn.disabled = false;
         } else if (d.status === 'error') {
           es.close();
           setStatus(d.error || d.message || 'Ошибка', 'error');
           setIndeterminate(false);
           cancelBtn.style.display = 'none';
-          btn.disabled = false;
+          if (btn && !btn.textContent.includes('Оформите')) btn.disabled = false;
         }
       };
-      es.onerror = () => { es.close(); setStatus('Соединение потеряно', 'error'); cancelBtn.style.display = 'none'; btn.disabled = false; };
+      es.onerror = () => { es.close(); setStatus('Соединение потеряно', 'error'); cancelBtn.style.display = 'none'; if (btn) btn.disabled = false; };
     } catch (err) {
       let msg = err.message || 'Ошибка';
       if (msg.includes('Failed to fetch')) {
@@ -545,7 +541,7 @@
       }
       setStatus(msg, 'error');
       cancelBtn.style.display = 'none';
-      btn.disabled = false;
+      if (btn && !btn.textContent.includes('Оформите')) btn.disabled = false;
     }
   });
 
@@ -1004,7 +1000,11 @@
       const fd = new FormData();
       fd.append('email', email);
       const res = await fetch('/create-payment', { method: 'POST', body: fd, credentials: 'same-origin' });
-      if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail?.message || e.detail || 'Ошибка'); }
+      if (!res.ok) {
+        const e = await res.json().catch(() => ({}));
+        const msg = e.detail?.message || (typeof e.detail === 'string' ? e.detail : 'Ошибка');
+        throw new Error(msg);
+      }
       const d = await res.json();
       window.location.href = d.confirmation_url;
     } catch (err) { alert(err.message); payBtn.disabled = false; }
@@ -1022,14 +1022,20 @@
 
     try {
       const res = await fetch('/start-video', { method: 'POST', body: fd, credentials: 'same-origin' });
-      if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail?.message || e.detail || 'Ошибка'); }
-      const { task_id, info } = await res.json();
+      if (!res.ok) {
+        const e = await res.json().catch(() => ({}));
+        const msg = e.detail?.message || (typeof e.detail === 'string' ? e.detail : 'Ошибка');
+        throw new Error(msg);
+      }
+      const { task_id, info, trials_left } = await res.json();
+      if (typeof trials_left === 'number') updateTrialsUI(trials_left);
       currentTaskId = task_id;
       $('videoStatus').textContent = info + ' — переводим…';
 
       const es = new EventSource(`/progress/${task_id}`);
       es.onmessage = async (ev) => {
         let d; try { d = JSON.parse(ev.data); } catch { return; }
+        if (typeof d.trials_left === 'number') updateTrialsUI(d.trials_left);
         if (d.status === 'done') { es.close(); $('videoStatus').textContent = 'Готово!'; await loadPreview(task_id); }
         else if (d.status === 'error') { es.close(); $('videoStatus').textContent = 'Ошибка: ' + (d.error || d.message); }
         else if (d.status === 'glossary') { $('videoStatus').textContent = d.message || 'Строим глоссарий…'; }
