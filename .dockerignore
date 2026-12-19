@@ -1,0 +1,73 @@
+# .dockerignore для сборки Amvera (python). Исключаем тяжёлое и лишнее из контекста,
+# чтобы образ и слой загрузки в harbor были минимальными.
+
+# служебное git/IDE
+.git
+.gitignore
+.gitattributes
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# окружение и секреты — не должны попадать в образ
+.env
+.env.*
+*.pem
+*.key
+
+# кэш и артефакты python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+eggs/
+dist/
+build/
+
+# данные, которые живут в /data (persistenceMount), а не в образе
+dialogs/
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# шаблоны и статика генерируются кодом при старте (см. app.py: os.makedirs + запись стабов)
+templates/
+static/
+
+# логи и временные файлы
+*.log
+*.tmp
+*.bak
+*.swp
+
+# пользовательские файлы субтитров/видео/архивов — не для образа
+*.srt
+*.ass
+*.ssa
+*.vtt
+*.lrc
+*.sub
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.webm
+*.mp3
+*.wav
+*.m4a
+*.aac
+*.ogg
+*.flac
+*.zip
+*.rar
+*.7z
+
+# документация и прочее
+README.md
+LICENSE
+main.txt
+*.md
