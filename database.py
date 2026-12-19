@@ -39,6 +39,7 @@ def init_db():
             files_today INTEGER DEFAULT 0,
             day TEXT,
             free_trials_used INTEGER DEFAULT 0,
+            email TEXT,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
         CREATE TABLE IF NOT EXISTS payments (
@@ -61,9 +62,29 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_cache_lang ON translation_cache(source_lang, target_lang);
         CREATE INDEX IF NOT EXISTS idx_cache_created ON translation_cache(created_at);
         """)
+
+        # Миграции для существующих баз
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()]
         if "free_trials_used" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN free_trials_used INTEGER DEFAULT 0")
+        if "email" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN email TEXT")
+        if "unlimited_until" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN unlimited_until TEXT")
+        if "files_today" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN files_today INTEGER DEFAULT 0")
+        if "day" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN day TEXT")
+
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(translation_cache)").fetchall()]
         if "engine" not in cols:
             conn.execute("ALTER TABLE translation_cache ADD COLUMN engine TEXT")
+
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(payments)").fetchall()]
+        if "updated_at" not in cols:
+            conn.execute("ALTER TABLE payments ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP")
+
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
+        except Exception:
+            pass
