@@ -1286,8 +1286,7 @@ def _fmt_td(td: timedelta):
 
 def _cd_header(filename):
     ascii_name = re.sub(r"[^\\w\\-.]", "_", filename, flags=re.ASCII) or "file"
-    return f'attachment; filename="{ascii_name}"; filename*=UTF-8\\'\\'{quote(filename)}'
-
+    return 'attachment; filename="{0}"; filename*=UTF-8\'\'{1}'.format(ascii_name, quote(filename))
 
 @dataclass
 class Task:
