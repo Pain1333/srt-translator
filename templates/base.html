@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>{% block title %}Переводчик субтитров онлайн{% endblock %}</title>
 <meta name="description" content="{% block description %}Перевод субтитров SRT, ASS, VTT и LRC с сохранением тайм-кодов.{% endblock %}">
-<link rel="canonical" href="{{ canonical_url }}">
+<link rel="canonical" href="{{ canonical_url or '' }}">
 
 <!-- PWA -->
 <link rel="manifest" href="/static/manifest.json">
@@ -15,7 +15,7 @@
 <link rel="preconnect" href="https://rsms.me/">
 <link rel="stylesheet" href="https://rsms.me/inter/inter.css">
 
-<!-- Скрипт для моментального применения тёмной темы (чтобы не было вспышки белого) -->
+<!-- Моментальное применение тёмной темы -->
 <script>
   const savedTheme = localStorage.getItem('theme');
   if (savedTheme === 'dark' || (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
@@ -24,9 +24,6 @@
 </script>
 
 <style>
-  /* ========================================== */
-  /* 1. ПЕРЕМЕННЫЕ И ТЕМЫ                       */
-  /* ========================================== */
   :root {
     --bg: #f7f8fb;
     --card: #ffffff;
@@ -58,9 +55,6 @@
     --shadow-md: 0 4px 16px rgba(0,0,0,.3);
   }
 
-  /* ========================================== */
-  /* 2. БАЗОВЫЕ СТИЛИ                           */
-  /* ========================================== */
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
   body {
@@ -73,14 +67,11 @@
     transition: background 0.3s ease, color 0.3s ease;
   }
   .wrap { max-width: 720px; margin: 0 auto; position: relative; }
-  
+
   header { text-align: center; padding: 20px 0 8px; }
   header h1 { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 8px; line-height: 1.25; }
   header p { color: var(--muted); font-size: 15px; }
 
-  /* ========================================== */
-  /* 3. КОМПОНЕНТЫ (Карточки, кнопки, формы)    */
-  /* ========================================== */
   .card {
     background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-lg);
     padding: 28px; margin-top: 20px; box-shadow: var(--shadow-md);
@@ -126,14 +117,14 @@
   button:active:not(:disabled) { transform: scale(.98); }
   button:disabled { opacity: .5; cursor: not-allowed; }
 
+  .pay-btn { width: 100%; margin-top: 12px; background: var(--amber); }
+  .pay-btn:hover:not(:disabled) { background: #b45309; }
+
   .checkbox-field { margin-top: 20px; font-size: 14px; }
   .checkbox-field label { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 500; }
   .checkbox-field input[type=checkbox] { width: 18px; height: 18px; cursor: pointer; accent-color: var(--accent); }
   .checkbox-field small { display: block; color: var(--muted); font-size: 12px; margin-top: 6px; margin-left: 28px; }
 
-  /* ========================================== */
-  /* 4. ПРОГРЕСС И СТАТУСЫ                      */
-  /* ========================================== */
   .progress-wrap { display: none; margin-top: 20px; }
   .progress-bar { height: 8px; background: var(--border); border-radius: 4px; overflow: hidden; }
   .progress-fill { height: 100%; width: 0%; background: var(--accent); border-radius: 4px; transition: width .3s ease; box-shadow: 0 0 8px rgba(37,99,235,.4); }
@@ -145,9 +136,6 @@
   .status.error { color: var(--red); }
   .status.success { color: var(--green); }
 
-  /* ========================================== */
-  /* 5. СЧЕТЧИК ПОПЫТОК И ОПЛАТА                */
-  /* ========================================== */
   .trial-counter { background: rgba(37,99,235,0.1); border: 1px solid rgba(37,99,235,0.2); border-radius: var(--radius-md); padding: 16px; text-align: center; font-size: 14px; margin-top: 20px; }
   .trial-counter strong { color: var(--accent); font-size: 16px; }
   .trial-counter .pay-btn { margin-top: 12px; background: var(--amber); width: auto; padding: 10px 22px; font-size: 14px; }
@@ -155,9 +143,6 @@
   @keyframes gentlePulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(217,119,6,.4); } 50% { box-shadow: 0 0 0 8px rgba(217,119,6,0); } }
   .trial-counter.low-trials { animation: gentlePulse 2s ease-in-out 1; }
 
-  /* ========================================== */
-  /* 6. ВЫБОР ДВИЖКА                            */
-  /* ========================================== */
   .engine-grid { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 10px; }
   @media(min-width: 600px) { .engine-grid { grid-template-columns: 1fr 1fr 1fr; } }
   .engine-option { border: 2px solid var(--border); border-radius: var(--radius-md); padding: 14px; cursor: pointer; transition: .15s; background: var(--card); text-align: center; }
@@ -168,9 +153,6 @@
   .engine-option h4 { font-size: 13px; margin-bottom: 4px; font-weight: 600; }
   .engine-option p { font-size: 11px; color: var(--muted); line-height: 1.4; margin: 0; }
 
-  /* ========================================== */
-  /* 7. ПРЕИМУЩЕСТВА                            */
-  /* ========================================== */
   .benefits { display: grid; grid-template-columns: 1fr; gap: 12px; margin-top: 20px; }
   @media(min-width: 600px) { .benefits { grid-template-columns: 1fr 1fr; } }
   .benefit { background: var(--card); border-radius: var(--radius-md); padding: 16px; display: flex; gap: 12px; align-items: flex-start; box-shadow: var(--shadow-sm); border: 1px solid var(--border); }
@@ -178,9 +160,6 @@
   .benefit-body h3 { font-size: 13px; margin-bottom: 4px; font-weight: 600; }
   .benefit-body p { font-size: 12px; color: var(--muted); line-height: 1.55; margin: 0; }
 
-  /* ========================================== */
-  /* 8. ПРЕДПРОСМОТР                            */
-  /* ========================================== */
   .preview-card { margin-top: 20px; }
   .preview-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px; }
   .preview-head h2 { font-size: 18px; font-weight: 700; }
@@ -194,67 +173,47 @@
   .preview-table { width: 100%; border-collapse: collapse; font-size: 13px; }
   .preview-table th { background: var(--bg); position: sticky; top: 0; padding: 10px 12px; text-align: left; font-weight: 600; border-bottom: 1px solid var(--border); z-index: 1; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
   .preview-table td { padding: 8px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
-  .preview-table tbody tr { transition: background-color .1s; }
-  .preview-table tbody tr:last-child td { border-bottom: none; }
-  .preview-table tbody tr:hover { background: rgba(0,0,0,0.02); }
-  [data-theme="dark"] .preview-table tbody tr:hover { background: rgba(255,255,255,0.02); }
-  
-  .preview-table tr.row-cps-fast { background: rgba(220, 38, 38, 0.05); }
-  .preview-table tr.row-cps-slow { background: rgba(217, 119, 6, 0.05); }
-  .preview-table tr.row-duplicate { background: rgba(217, 119, 6, 0.08); }
-  .preview-table tr.row-untranslated { background: rgba(219, 39, 119, 0.05); }
-  
   .cell-index { width: 40px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
   .cell-time { width: 170px; color: var(--muted); font-family: ui-monospace, monospace; font-size: 11px; white-space: nowrap; }
   .cell-original { color: var(--muted); font-size: 12px; }
-  .edit-area { width: 100%; font-family: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; resize: vertical; min-height: 38px; background: var(--bg); color: var(--text); transition: border-color .15s; }
-  .edit-area:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37,99,235,.1); }
-  .row-warn-text { color: var(--red); font-size: 11px; margin-top: 6px; }
+  .edit-area { width: 100%; font-family: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; resize: vertical; min-height: 38px; background: var(--bg); color: var(--text); }
 
   .preview-actions { display: flex; gap: 12px; margin-top: 20px; flex-wrap: wrap; }
   .btn-primary, .btn-secondary { flex: 1; min-width: 140px; padding: 12px 20px; font-size: 14px; font-weight: 600; border: none; border-radius: var(--radius-md); cursor: pointer; font-family: inherit; transition: .15s; }
   .btn-primary { background: var(--accent); color: #fff; }
-  .btn-primary:hover { background: var(--accent-dark); box-shadow: 0 4px 12px rgba(37,99,235,.25); }
+  .btn-primary:hover { background: var(--accent-dark); }
   .btn-secondary { background: rgba(37,99,235,0.1); color: var(--accent); }
   .btn-secondary:hover { background: rgba(37,99,235,0.15); }
 
-  /* ========================================== */
-  /* 9. ФЛАГИ, QC И СКЕЛЕТОНЫ                   */
-  /* ========================================== */
-  .flag-badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 10px; font-weight: 600; margin-left: 4px; margin-top: 4px; animation: flagIn .15s ease-out both; }
-  @keyframes flagIn { from { opacity: 0; transform: scale(.9); } to { opacity: 1; transform: scale(1); } }
-  
-  .cps-fast { background: rgba(220, 38, 38, 0.15); color: #ef4444; }
-  .cps-slow { background: rgba(217, 119, 6, 0.15); color: #f59e0b; }
-  .flag-dup { background: rgba(217, 119, 6, 0.15); color: #f59e0b; }
-  .flag-untr { background: rgba(219, 39, 119, 0.15); color: #ec4899; }
-
-  .qc-btn { padding: 10px 16px; font-size: 13px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--card); color: var(--text); cursor: pointer; font-weight: 500; font-family: inherit; transition: .15s; }
+  .qc-btn { padding: 10px 16px; font-size: 13px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--card); color: var(--text); cursor: pointer; font-weight: 500; font-family: inherit; transition: .15s; width: auto; margin: 0; }
   .qc-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
   .qc-btn:disabled { opacity: .4; cursor: not-allowed; }
 
-  @keyframes shimmer { 0% { background-position: -200% 0; } 100% { background-position: 200% 0; } }
   .skeleton-line { height: 16px; border-radius: 4px; margin: 8px 0; background: linear-gradient(90deg, var(--border) 25%, var(--bg) 50%, var(--border) 75%); background-size: 200% 100%; animation: shimmer 1.5s infinite linear; }
   .skeleton-row { display: flex; gap: 12px; padding: 10px 0; }
-  .skeleton-row .skeleton-line { margin: 0; }
+  @keyframes shimmer { 0% { background-position: -200% 0; } 100% { background-position: 200% 0; } }
 
-  /* ========================================== */
-  /* 10. SEO И ПОДВАЛ                           */
-  /* ========================================== */
   .formats { margin-top: 16px; font-size: 12px; color: var(--muted); text-align: center; line-height: 1.6; }
   .formats code { background: rgba(37,99,235,0.1); color: var(--accent); padding: 2px 8px; border-radius: 6px; font-family: ui-monospace, monospace; font-size: 11px; font-weight: 600; }
 
   footer { text-align: center; font-size: 12px; color: var(--muted); padding: 32px 0; }
-  
+  footer a { color: var(--accent); text-decoration: none; }
+  footer a:hover { text-decoration: underline; }
+
   .seo-links { text-align: center; margin-top: 24px; font-size: 13px; }
   .seo-links a { color: var(--accent); text-decoration: none; margin: 0 8px; font-weight: 500; }
   .seo-links a:hover { text-decoration: underline; }
 
-  /* Кнопка темы */
-  #themeToggle { position: absolute; top: 20px; right: 0; z-index: 100; background: var(--card); border: 1px solid var(--border); color: var(--text); border-radius: 50%; width: 44px; height: 44px; font-size: 22px; cursor: pointer; box-shadow: var(--shadow-sm); display: flex; align-items: center; justify-content: center; transition: transform 0.2s; }
-  #themeToggle:hover { transform: scale(1.05); }
+  #themeToggle {
+    position: fixed; top: 12px; right: 12px; z-index: 1000;
+    background: var(--card); border: 1px solid var(--border); color: var(--text);
+    border-radius: 50%; width: 44px; height: 44px; font-size: 20px;
+    cursor: pointer; box-shadow: var(--shadow-sm);
+    display: flex; align-items: center; justify-content: center;
+    width: 44px; margin: 0; padding: 0; transition: transform 0.2s;
+  }
+  #themeToggle:hover { transform: scale(1.05); background: var(--card); }
 
-  /* Уважение к prefers-reduced-motion */
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
   }
@@ -262,9 +221,7 @@
 </head>
 <body>
 <div class="wrap">
-  
-  <!-- Кнопка переключения тёмной темы -->
-  <button id="themeToggle" title="Сменить тему">🌙</button>
+  <button id="themeToggle" type="button" title="Сменить тему">🌙</button>
 
   <header>
     {% block header %}
@@ -285,16 +242,14 @@
   {% endblock %}
 
   <footer>
-    Перевод через YandexGPT / GigaChat. Файлы не хранятся постоянно на сервере.
+    Перевод через YandexGPT / GigaChat. Файлы не хранятся постоянно на сервере.<br>
+    <a href="/info">Информация</a>
   </footer>
 </div>
 
-<!-- Скрипт переключения темы (работает на всех страницах) -->
 <script>
   const themeToggle = document.getElementById('themeToggle');
   const currentTheme = document.documentElement.getAttribute('data-theme');
-  
-  // Устанавливаем иконку в зависимости от текущей темы
   if (currentTheme === 'dark') themeToggle.textContent = '☀️';
 
   themeToggle.addEventListener('click', () => {
@@ -310,13 +265,10 @@
     }
   });
 
-  // Регистрация Service Worker для PWA
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/static/sw.js').catch(err => console.log('SW error:', err));
   }
 </script>
-  <footer><a href="/info">Информация</a></footer>
-
 {% block scripts %}{% endblock %}
 </body>
 </html>
