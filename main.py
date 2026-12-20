@@ -89,7 +89,7 @@ for _path, _content in [
 
 ASS_TAG_RE = re.compile(r"\\{\\[^}]*\\}")
 BRACE_RE = re.compile(r"\\{[^}]*\\}")
-ASS_SECTION_RE = re.compile(r"^\\[([A-Za-z0-9+]+)\\]$")
+ASS_SECTION_RE = re.compile(r"^\[([A-Za-z0-9+]+)\]$")
 _UNTRANSLATED_WHITELIST_RE = re.compile(r"\\b(?:Wi-?Fi|COVID|iPhone|iPad|Android|URL|HTTP|HTTPS|API|PDF|USB|HTML|CSS|JS|SEO|GPS|VPN|OK|DVD|TV|PC|ID|IT)\\b", re.I)
 _SRT_TS_DOT_RE = re.compile(r"(\d{2}:\d{2}:\d{2})\.(\d{3})")
 _SPEAKER_PREFIX_RE = re.compile(r"^([A-ZА-ЯЁ][A-ZА-ЯЁ0-9 _\-]{1,30}):\s*(.+)$")
