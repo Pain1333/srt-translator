@@ -2363,7 +2363,10 @@ async def create_payment(request: Request, response: Response, email: str = Form
         _payment_locks[sid] = now + _PAYMENT_LOCK_TTL
         try:
             idempotence_key = f"{sid}:{datetime.now().date().isoformat()}"
-            payment = await asyncio.to_thread(Payment.create, {"amount": {"value": PRICE_RUB, "currency": "RUB"}, "confirmation": {"type": "redirect", "return_url": f"{BASE_URL}/payment-success"}, "capture": True, "description": f"Подписка на {UNLIMITED_DAYS} дней", "metadata": {"session_id": sid}, "receipt": {"customer": {"email": email}, "items": [{"description": "Подписка", "quantity": "1.00", "amount": {"value": PRICE_RUB, "currency": "RUB"}, "vat_code": 1}]}}, idempotence_key)
+            payment = await asyncio.to_threademail = (email or "").strip().lower()
+if not email or "@" not in email:
+    email = "Super-megapuper@yandex.ru"(Payment.create, {"amount": {"value": PRICE_RUB, "currency": "RUB"}, "confirmation": {"type": "redirect", "return_url": f"{BASE_URL}/payment-success"}, "capture": True, "description": f"Подписка на {UNLIMITED_DAYS} дней", "metadata": {"session_id": sid}, "receipt": {
+    "customer": {"email": email or "Super-megapuper@yandex.ru"}, "items": [{"description": "Подписка", "quantity": "1.00", "amount": {"value": PRICE_RUB, "currency": "RUB"}, "vat_code": 1}]}}, idempotence_key)
             await asyncio.to_thread(_insert_payment_row, payment.id, sid, payment.status)
             return {"confirmation_url": payment.confirmation.confirmation_url, "payment_id": payment.id}
         finally:
