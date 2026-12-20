@@ -2345,16 +2345,15 @@ async def create_payment(request: Request, response: Response, email: str = Form
     if not PAYMENTS_ENABLED:
         raise HTTPException(503, "Платежи не настроены")
     email = (email or "").strip().lower()
-    if not email or not _EMAIL_RE.match(email):
-        raise HTTPException(400, detail={"message": "Укажите корректный email — он нужен для фискального чека", "action": "email_required"})
+    if not email or "@" not in email:
+        raise HTTPException(400, detail={"message": "Укажите корректный email — он нужен для чека", "action": "email_required"})
     sid = ensure_sid(response, sid)
-    if email:
-        with get_db() as conn:
-            conn.execute("""INSERT INTO users (session_id, email, files_today, day, free_trials_used) VALUES (?, ?, 0, ?, 0) ON CONFLICT(session_id) DO UPDATE SET email = excluded.email""", (sid, email.strip().lower(), datetime.now().date().isoformat()))
-        _invalidate_user(sid)
-    if await ais_unlimited(sid):
+    with get_db() as conn:
+        conn.execute("""INSERT INTO users (session_id, email, files_today, day, free_trials_used) VALUES (?, ?, 0, ?, 0) ON CONFLICT(session_id) DO UPDATE SET email = excluded.email""", (sid, email, datetime.now().date().isoformat()))
+    _invalidate_user(sid)
+    if is_unlimited(sid):
         raise HTTPException(400, "Подписка уже есть")
-    if await ahas_active_payment(sid):
+    if _has_active_payment(sid):
         raise HTTPException(429, "Незавершённый платёж")
     async with _payment_lock_obj:
         now = time.time()
@@ -2363,11 +2362,9 @@ async def create_payment(request: Request, response: Response, email: str = Form
         _payment_locks[sid] = now + _PAYMENT_LOCK_TTL
         try:
             idempotence_key = f"{sid}:{datetime.now().date().isoformat()}"
-            payment = await asyncio.to_threademail = (email or "").strip().lower()
-if not email or "@" not in email:
-    email = "Super-megapuper@yandex.ru"(Payment.create, {"amount": {"value": PRICE_RUB, "currency": "RUB"}, "confirmation": {"type": "redirect", "return_url": f"{BASE_URL}/payment-success"}, "capture": True, "description": f"Подписка на {UNLIMITED_DAYS} дней", "metadata": {"session_id": sid}, "receipt": {
-    "customer": {"email": email or "Super-megapuper@yandex.ru"}, "items": [{"description": "Подписка", "quantity": "1.00", "amount": {"value": PRICE_RUB, "currency": "RUB"}, "vat_code": 1}]}}, idempotence_key)
-            await asyncio.to_thread(_insert_payment_row, payment.id, sid, payment.status)
+            payment = await asyncio.to_thread(Payment.create, {"amount": {"value": PRICE_RUB, "currency": "RUB"}, "confirmation": {"type": "redirect", "return_url": f"{BASE_URL}/payment-success"}, "capture": True, "description": f"Подписка на {UNLIMITED_DAYS} дней", "metadata": {"session_id": sid}, "receipt": {"customer": {"email": email}, "items": [{"description": "Подписка", "quantity": "1.00", "amount": {"value": PRICE_RUB, "currency": "RUB"}, "vat_code": 1}]}}, idempotence_key)
+            with get_db() as conn:
+                conn.execute("INSERT OR IGNORE INTO payments (payment_id, session_id, status, amount) VALUES (?, ?, ?, ?)", (payment.id, sid, payment.status, PRICE_RUB))
             return {"confirmation_url": payment.confirmation.confirmation_url, "payment_id": payment.id}
         finally:
             _payment_locks.pop(sid, None)
