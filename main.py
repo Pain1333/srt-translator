@@ -94,7 +94,7 @@ _UNTRANSLATED_WHITELIST_RE = re.compile(r"\\b(?:Wi-?Fi|COVID|iPhone|iPad|Android
 _SRT_TS_DOT_RE = re.compile(r"(\d{2}:\d{2}:\d{2})\.(\d{3})")
 _SPEAKER_PREFIX_RE = re.compile(r"^([A-ZА-ЯЁ][A-ZА-ЯЁ0-9 _\-]{1,30}):\s*(.+)$")
 _SPEAKER_BRACKET_RE = re.compile(r"^\[([A-Za-zА-ЯЁ0-9 _\-]{1,30})\]\s*(.+)$")
-_NUM_LINE_RE = re.compile(r"^\\s*[\\[(]?(\d+)[\\])\\]?\\s*[\\.\\)\\:]\-–—]?\s+(.+)$")
+_NUM_LINE_RE = re.compile(r"^\s*[\[\(]?(\d+)[\]\)]?\s*[\.\)\:\]\-–—]?\s+(.+)$")
 _NUM_LINE_RE2 = re.compile(r"^\\s*(\d+)\\s*[\\.\\)\\:]\-–—]\s*(.+)$")
 _NOISE_RE = re.compile(r"^(вот|перевод|итого|примечан|note|translation|here)", re.I)
 
