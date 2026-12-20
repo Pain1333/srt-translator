@@ -1,5 +1,6 @@
 import io, os, re, json, uuid, time, copy, hashlib, logging, asyncio, ipaddress
-import contextlib, tempfile, unicodedata, random
+import contextlib, tempfile, unicodedata, random, importlib.util, html as html_lib
+from pathlib import Path
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -15,7 +16,9 @@ from sentry_sdk.integrations.fastapi import FastApiIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request, Cookie
-from fastapi.responses import HTMLResponse, StreamingResponse, PlainTextResponse, Response
+from fastapi.responses import HTMLResponse, StreamingResponse, PlainTextResponse, Response, JSONResponse
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from openai import AsyncOpenAI
@@ -25,6 +28,9 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from yookassa import Payment, Configuration
+from yookassa.domain.exceptions import (
+    ApiError, BadRequestError, UnauthorizedError, ForbiddenError, TooManyRequestsError
+)
 
 from database import init_db, get_db
 
@@ -46,7 +52,8 @@ def _load_dotenv_file(path=".env"):
         pass
 
 
-_load_dotenv_file()
+BASE_DIR = Path(__file__).resolve().parent
+_load_dotenv_file(str(BASE_DIR / ".env"))
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 log = logging.getLogger("app")
 
@@ -59,59 +66,206 @@ def _clean_env(name: str, default: str = "") -> str:
     return v or default
 
 
-os.makedirs("templates", exist_ok=True)
-os.makedirs("static", exist_ok=True)
+def _int_env(name: str, default: int, minimum: int = 1, maximum: int = 100000) -> int:
+    try:
+        value = int(_clean_env(name, str(default)))
+    except (TypeError, ValueError):
+        log.warning("Invalid integer env %s; using %s", name, default)
+        value = default
+    return max(minimum, min(maximum, value))
 
-_STUB_BASE = """<!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>{% block title %}Переводчик{% endblock %}</title>
-<style>:root{--bg:#f5f7fb;--card:#fff;--text:#1b2430;--muted:#6b7785;--accent:#2563eb;--border:#e3e8ef}*{box-sizing:border-box;margin:0;padding:0}body{font-family:-apple-system,sans-serif;background:var(--bg);color:var(--text);line-height:1.6;padding:16px}.wrap{max-width:760px;margin:0 auto}header{padding:24px 0;text-align:center}header h1{font-size:24px;margin-bottom:8px}header p{color:var(--muted);font-size:15px}.card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:22px;margin-top:16px}input,select,textarea{width:100%;padding:12px 14px;font-size:15px;border:1px solid var(--border);border-radius:10px;margin-top:8px;font-family:inherit;background:#fff}button{width:100%;padding:14px;font-size:16px;font-weight:700;color:#fff;background:var(--accent);border:none;border-radius:12px;cursor:pointer;margin-top:18px}button:disabled{opacity:.5;cursor:not-allowed}#progress{margin-top:12px;font-size:13px;color:var(--muted);text-align:center}footer{text-align:center;padding:20px 0;color:var(--muted);font-size:13px}footer a{color:var(--muted);text-decoration:none}</style></head>
-<body><div class="wrap">{% block content %}{% endblock %}<footer><a href="/info">Информация</a></footer></div>{% block scripts %}{% endblock %}</body></html>"""
+
+def _first_env(*names: str, default: str = "") -> str:
+    for name in names:
+        value = _clean_env(name)
+        if value:
+            return value
+    return default
+
+
+TEMPLATES_DIR = Path(_clean_env("TEMPLATES_DIR", str(BASE_DIR / "templates")))
+STATIC_DIR = Path(_clean_env("STATIC_DIR", str(BASE_DIR / "static")))
+try:
+    TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
+    STATIC_DIR.mkdir(parents=True, exist_ok=True)
+except OSError as _e:
+    log.warning("Template/static directory warning: %s", _e)
+
+_STUB_BASE = r"""<!DOCTYPE html>
+<html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{% block title %}Переводчик субтитров{% endblock %}</title>
+<style>
+:root{--bg:#f4f7fb;--card:#fff;--text:#172033;--muted:#68748a;--accent:#2563eb;--border:#dfe6f0;--ok:#16803c;--err:#c62828}
+*{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--text);line-height:1.55;padding:16px}
+.wrap{max-width:780px;margin:0 auto}header{padding:22px 0;text-align:center}h1{font-size:28px;margin:0 0 8px}header p{color:var(--muted);margin:4px 0}
+.card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:20px;margin:14px 0;box-shadow:0 2px 10px rgba(20,30,50,.03)}
+label{display:block;font-size:14px;font-weight:600;margin-top:12px}input,select,textarea{width:100%;padding:11px 12px;font-size:15px;border:1px solid var(--border);border-radius:10px;margin-top:6px;font-family:inherit;background:#fff}
+button,.btn{display:inline-block;width:100%;padding:13px 16px;font-size:16px;font-weight:700;color:#fff;background:var(--accent);border:0;border-radius:11px;cursor:pointer;margin-top:14px;text-align:center;text-decoration:none}
+button:disabled{opacity:.55;cursor:wait}.btn-secondary{background:#e8eef8;color:#1e3a8a}.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}.muted{color:var(--muted);font-size:13px}.ok{color:var(--ok)}.err{color:var(--err)}
+#status{white-space:pre-wrap;margin-top:12px;font-size:14px}a{color:var(--accent)}footer{text-align:center;padding:20px;color:var(--muted);font-size:13px}
+@media(max-width:560px){.row2{grid-template-columns:1fr}}
+</style></head><body><div class="wrap">{% block content %}{% endblock %}
+<footer><a href="/info">Информация</a> · <a href="/">Главная</a></footer></div>{% block scripts %}{% endblock %}</body></html>"""
 
 CONTACT_EMAIL = _clean_env("CONTACT_EMAIL")
 INN = _clean_env("INN")
-_STUB_INFO = """{% extends "base.html" %}{% block title %}Информация{% endblock %}{% block content %}<header><h1>Информация</h1><p>Контакты</p></header><div class="card"><p style="margin-bottom:12px"><strong>Email:</strong> <a href="mailto:{{ contact_email or "support@example.com" }}" style="color:var(--accent);word-break:break-all">{{ contact_email or "support@example.com" }}</a></p>{% if inn %}<p><strong>ИНН:</strong> {{ inn }}</p>{% endif %}</div>{% endblock %}"""
 
-_STUB_INDEX = """{% extends "base.html" %}{% block title %}Переводчик{% endblock %}{% block content %}<header><h1>Переводчик субтитров</h1></header><div class="card"><p style="font-size:14px"><strong>Услуга:</strong> онлайн-перевод субтитров.</p><p style="font-size:15px;font-weight:700;margin-top:8px">Подписка «Безлимит на 30 дней» — 299 ₽</p></div><div class="card"><form id="form" enctype="multipart/form-data"><input type="file" name="files" multiple required><select name="target_lang">{% for code, name in languages.items() %}<option value="{{ code }}">{{ name }}</option>{% endfor %}</select><button type="submit">Перевести</button></form><div id="progress"></div></div>{% endblock %}"""
+_PAY_FORM = r'''<div class="card" id="pay-card">
+<h3 style="margin-top:0">Подписка «Безлимит на {{ unlimited_days }} дней» — {{ price_rub }} ₽</h3>
+<p class="muted">{% if unlimited %}Подписка активна.{% else %}Для чека ЮKassa укажите email или телефон. После оплаты вы вернётесь на сайт.{% endif %}</p>
+<form id="pay-form" method="post" action="/create-payment">
+<label>Email для чека и восстановления доступа<input type="email" name="email" id="pay-email" placeholder="you@example.com" autocomplete="email"></label>
+<label>Или телефон (если не указали email)<input type="tel" name="phone" id="pay-phone" placeholder="+79991234567" autocomplete="tel"></label>
+<button type="submit" id="pay-btn">Оплатить {{ price_rub }} ₽</button>
+</form>
+<div id="pay-msg" class="muted"></div>
+<details style="margin-top:14px"><summary>Восстановить доступ по email</summary>
+<form id="recover-form" method="post" action="/recover-access">
+<label>Email покупки<input type="email" name="email" required></label>
+<button type="submit" class="btn-secondary">Восстановить</button></form>
+<div id="recover-msg" class="muted"></div></details>
+</div>'''
 
-_STUB_TRANSLATE = """{% extends "base.html" %}{% block title %}{{ page.title }}{% endblock %}{% block content %}<header><h1>{{ page.h1 }}</h1><p>{{ page.lead }}</p></header><div class="card"><form id="form" enctype="multipart/form-data"><input type="file" name="files" accept="{{ page.format_ext }}" multiple required><select name="target_lang">{% for code, name in languages.items() %}<option value="{{ code }}">{{ name }}</option>{% endfor %}</select><button type="submit">Перевести</button></form></div>{% endblock %}"""
+_APP_JS = r'''<script>
+function detailMessage(data, fallback) {
+  if (!data) return fallback;
+  if (typeof data.detail === 'string') return data.detail;
+  if (data.detail && data.detail.message) return data.detail.message;
+  if (data.message) return data.message;
+  if (Array.isArray(data.detail)) return data.detail.map(x => (x.loc || []).join('.') + ': ' + x.msg).join('; ');
+  return fallback;
+}
+async function parseResponse(r) {
+  try { return await r.json(); } catch (e) { return {}; }
+}
+const payForm = document.getElementById('pay-form');
+if (payForm) payForm.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const btn = document.getElementById('pay-btn');
+  const msg = document.getElementById('pay-msg');
+  btn.disabled = true; btn.textContent = 'Создаём платёж…'; msg.className = 'muted'; msg.textContent = '';
+  try {
+    const r = await fetch('/create-payment', {method: 'POST', body: new FormData(payForm), credentials: 'same-origin'});
+    const data = await parseResponse(r);
+    if (r.ok && data.confirmation_url) { window.location.href = data.confirmation_url; return; }
+    msg.className = 'err'; msg.textContent = detailMessage(data, 'Ошибка создания платежа (HTTP ' + r.status + ')');
+    if (data.detail && data.detail.action === 'already_paid') setTimeout(() => location.reload(), 1500);
+  } catch (e) {
+    msg.className = 'err'; msg.textContent = 'Сеть недоступна: ' + e;
+  } finally { btn.disabled = false; btn.textContent = 'Оплатить'; }
+});
+const recoverForm = document.getElementById('recover-form');
+if (recoverForm) recoverForm.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const msg = document.getElementById('recover-msg');
+  try {
+    const r = await fetch('/recover-access', {method: 'POST', body: new FormData(recoverForm), credentials: 'same-origin'});
+    const data = await parseResponse(r);
+    msg.className = r.ok ? 'ok' : 'err'; msg.textContent = r.ok ? (data.message || 'Доступ восстановлен') : detailMessage(data, 'Доступ не найден');
+    if (r.ok) setTimeout(() => location.href = '/', 800);
+  } catch (e) { msg.className = 'err'; msg.textContent = String(e); }
+});
+const subForm = document.getElementById('sub-form');
+if (subForm) subForm.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const fd = new FormData(subForm);
+  fd.set('bilingual', subForm.elements.bilingual && subForm.elements.bilingual.checked ? '1' : '0');
+  const btn = document.getElementById('sub-btn'), box = document.getElementById('status'), link = document.getElementById('download-link');
+  btn.disabled = true; link.style.display = 'none'; box.className = 'muted'; box.textContent = 'Загружаем файл…';
+  try {
+    const r = await fetch('/start', {method: 'POST', body: fd, credentials: 'same-origin'});
+    const data = await parseResponse(r);
+    if (!r.ok) {
+      box.className = 'err'; box.textContent = detailMessage(data, 'Ошибка запуска (HTTP ' + r.status + ')');
+      if (data.detail && data.detail.action === 'pay') {
+        const pc = document.getElementById('pay-card'); if (pc) { pc.scrollIntoView({behavior:'smooth'}); pc.style.borderColor = '#2563eb'; }
+      }
+      btn.disabled = false; return;
+    }
+    const es = new EventSource('/progress/' + encodeURIComponent(data.task_id));
+    es.onmessage = (ev2) => {
+      const p = JSON.parse(ev2.data);
+      box.className = p.status === 'error' ? 'err' : 'muted';
+      box.textContent = (p.message || p.status) + (p.total ? (' (' + p.progress + '/' + p.total + ')') : '');
+      if (p.status === 'done') {
+        es.close(); btn.disabled = false;
+        link.href = '/download/' + encodeURIComponent(data.task_id); link.style.display = 'inline-block';
+      } else if (p.status === 'error') { es.close(); btn.disabled = false; }
+    };
+    es.onerror = () => { box.textContent += '\nСоединение с прогрессом прервано — проверьте страницу позже.'; es.close(); btn.disabled = false; };
+  } catch (e) { box.className = 'err'; box.textContent = String(e); btn.disabled = false; }
+});
+</script>'''
 
-_STUB_SUCCESS = """<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Оплата</title></head><body style="font-family:sans-serif;text-align:center;padding:40px"><h1>{% if unlimited %}Подписка активирована!{% else %}Оплата обрабатывается{% endif %}</h1><p><a href="/">На главную</a></p></body></html>"""
+_STUB_INFO = r'''{% extends "base.html" %}{% block title %}Информация{% endblock %}{% block content %}<header><h1>Информация</h1><p>Контакты</p></header><div class="card"><p><strong>Email:</strong> <a href="mailto:{{ contact_email or 'support@example.com' }}">{{ contact_email or 'support@example.com' }}</a></p>{% if inn %}<p><strong>ИНН:</strong> {{ inn }}</p>{% endif %}</div>{% endblock %}'''
 
-for _path, _content in [
-    ("templates/base.html", _STUB_BASE),
-    ("templates/info.html", _STUB_INFO),
-    ("templates/index.html", _STUB_INDEX),
-    ("templates/translate_format.html", _STUB_TRANSLATE),
-    ("templates/success.html", _STUB_SUCCESS),
+_STUB_INDEX = r'''{% extends "base.html" %}{% block title %}Переводчик субтитров{% endblock %}{% block content %}
+<header><h1>Переводчик субтитров</h1><p>Онлайн-перевод SRT, ASS/SSA, VTT, SUB и LRC с сохранением тайм-кодов</p></header>
+<div class="card"><form id="sub-form" method="post" action="/start" enctype="multipart/form-data">
+<label>Файлы субтитров<input type="file" name="files" accept=".srt,.ass,.ssa,.vtt,.sub,.lrc" multiple required></label>
+<div class="row2"><label>Язык перевода<select name="target_lang">{% for code, name in languages.items() %}<option value="{{ code }}" {% if code == 'ru' %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+<label>Движок<select name="engine">{% if yandexgpt_available %}<option value="yandexgpt">YandexGPT</option>{% endif %}{% if gigachat_available %}<option value="gigachat">GigaChat</option>{% endif %}{% if not yandexgpt_available and not gigachat_available %}<option value="yandexgpt">YandexGPT (не настроен)</option>{% endif %}</select></label></div>
+<div class="row2"><label>Формат<select name="output_format"><option value="original">Как исходный</option><option value="txt">TXT</option></select></label><label style="align-self:end"><input style="width:auto" type="checkbox" name="bilingual" value="1"> Двуязычный файл</label></div>
+<button type="submit" id="sub-btn">Перевести</button></form>
+<a id="download-link" class="btn" style="display:none">Скачать результат</a><div id="status" class="muted">{% if unlimited %}Безлимит активен{% else %}Бесплатных попыток осталось: {{ trials_left }}{% endif %}</div></div>
+''' + _PAY_FORM + r'''{% endblock %}{% block scripts %}{% endblock %}'''
+
+_STUB_TRANSLATE = r'''{% extends "base.html" %}{% block title %}{{ page.title }}{% endblock %}{% block content %}<header><h1>{{ page.h1 }}</h1><p>{{ page.lead }}</p></header><div class="card"><form id="sub-form" method="post" action="/start" enctype="multipart/form-data"><input type="hidden" name="engine" value="yandexgpt"><label>Файлы {{ page.format_ext }}<input type="file" name="files" accept="{{ page.format_ext }}" multiple required></label><label>Язык<select name="target_lang">{% for code, name in languages.items() %}<option value="{{ code }}">{{ name }}</option>{% endfor %}</select></label><input type="hidden" name="output_format" value="original"><input type="hidden" name="bilingual" value="0"><button type="submit" id="sub-btn">Перевести</button></form><a id="download-link" class="btn" style="display:none">Скачать результат</a><div id="status" class="muted"></div></div>{% endblock %}{% block scripts %}{{ _app_js|safe }}{% endblock %}'''
+
+_STUB_SUCCESS = r'''<!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Оплата</title><style>body{font-family:sans-serif;background:#f4f7fb;color:#172033;text-align:center;padding:50px 20px}.card{max-width:520px;margin:auto;background:#fff;padding:30px;border-radius:16px}a{display:inline-block;margin-top:20px;color:#2563eb}</style></head><body><div class="card"><h1>{% if unlimited %}Подписка активирована!{% elif payment_status == 'canceled' %}Платёж отменён{% else %}Проверяем оплату{% endif %}</h1><p>{% if unlimited %}Безлимит на 30 дней доступен на этом устройстве.{% elif payment_status == 'canceled' %}Деньги не списаны или операция отменена. Можно попробовать ещё раз.{% else %}Если страница не обновилась автоматически, подождите 10–20 секунд и нажмите «Обновить».{% endif %}</p><a href="/">На главную</a>{% if not unlimited and payment_status != 'canceled' %} · <a href="/payment-success">Обновить статус</a>{% endif %}</div></body></html>'''
+
+# Fix template blocks by appending JS from the Python context variable rather than a missing Jinja variable.
+_STUB_INDEX = _STUB_INDEX.replace('{% block scripts %}{% endblock %}', '{% block scripts %}{{ _app_js|safe }}{% endblock %}')
+
+for _filename, _content in [
+    ("base.html", _STUB_BASE),
+    ("info.html", _STUB_INFO),
+    ("index.html", _STUB_INDEX),
+    ("translate_format.html", _STUB_TRANSLATE),
+    ("success.html", _STUB_SUCCESS),
 ]:
-    if not os.path.exists(_path):
-        with open(_path, "w", encoding="utf-8") as _f:
-            _f.write(_content)
+    _target = TEMPLATES_DIR / _filename
+    try:
+        if not _target.exists():
+            _target.write_text(_content, encoding="utf-8")
+    except OSError as _e:
+        log.warning("Cannot write fallback template %s: %s", _target, _e)
 
-ASS_TAG_RE = re.compile(r"\\{\\[^}]*\\}")
-BRACE_RE = re.compile(r"\\{[^}]*\\}")
-ASS_SECTION_RE = re.compile(r"^\[([A-Za-z0-9+]+)\]$")
-_UNTRANSLATED_WHITELIST_RE = re.compile(r"\\b(?:Wi-?Fi|COVID|iPhone|iPad|Android|URL|HTTP|HTTPS|API|PDF|USB|HTML|CSS|JS|SEO|GPS|VPN|OK|DVD|TV|PC|ID|IT)\\b", re.I)
+ASS_TAG_RE = re.compile(r"\{\\[^}]*\}")
+BRACE_RE = re.compile(r"\{[^}]*\}")
+ASS_SECTION_RE = re.compile(r"^\[([^\]]+)\]$")
+_UNTRANSLATED_WHITELIST_RE = re.compile(r"\b(?:Wi-?Fi|COVID|iPhone|iPad|Android|URL|HTTP|HTTPS|API|PDF|USB|HTML|CSS|JS|SEO|GPS|VPN|OK|DVD|TV|PC|ID|IT)\b", re.I)
 _SRT_TS_DOT_RE = re.compile(r"(\d{2}:\d{2}:\d{2})\.(\d{3})")
 _SPEAKER_PREFIX_RE = re.compile(r"^([A-ZА-ЯЁ][A-ZА-ЯЁ0-9 _\-]{1,30}):\s*(.+)$")
 _SPEAKER_BRACKET_RE = re.compile(r"^\[([A-Za-zА-ЯЁ0-9 _\-]{1,30})\]\s*(.+)$")
 _NUM_LINE_RE = re.compile(r"^\s*[\[\(]?(\d+)[\]\)]?\s*[\.\)\:\]\-–—]?\s+(.+)$")
-_NUM_LINE_RE2 = re.compile(r"^\\s*(\d+)\\s*[\\.\\)\\:]\-–—]\s*(.+)$")
+_NUM_LINE_RE2 = re.compile(r"^\s*(\d+)\s*(?:[\.\)\:\]\-–—])\s*(.+)$")
 _NOISE_RE = re.compile(r"^(вот|перевод|итого|примечан|note|translation|here)", re.I)
 
 SENTRY_DSN = _clean_env("SENTRY_DSN")
 if SENTRY_DSN:
     sentry_sdk.init(dsn=SENTRY_DSN, integrations=[FastApiIntegration(), LoggingIntegration(level=logging.INFO, event_level=logging.ERROR)], traces_sample_rate=0.1, profiles_sample_rate=0.0, environment=_clean_env("ENV", "production"), send_default_pii=False)
 
-SHOP_ID = _clean_env("YOOKASSA_SHOP_ID")
-SECRET_KEY = _clean_env("YOOKASSA_SECRET_KEY")
+SHOP_ID = _first_env("YOOKASSA_SHOP_ID", "SHOP_ID")
+SECRET_KEY = _first_env("YOOKASSA_SECRET_KEY", "YOOKASSA_SECRET")
 YOOKASSA_WEBHOOK_SECRET = _clean_env("YOOKASSA_WEBHOOK_SECRET")
 BASE_URL = _clean_env("BASE_URL", "http://localhost:8000").rstrip("/")
+YOOKASSA_RECEIPT = _clean_env("YOOKASSA_RECEIPT", "1") not in ("0", "false", "no", "off")
+YOOKASSA_IP_CHECK = _clean_env("YOOKASSA_IP_CHECK", "0") in ("1", "true", "yes", "on")
+YOOKASSA_VAT_CODE = _int_env("YOOKASSA_VAT_CODE", 1, 1, 12)
+YOOKASSA_PAYMENT_MODE = _clean_env("YOOKASSA_PAYMENT_MODE", "full_payment")
+YOOKASSA_PAYMENT_SUBJECT = _clean_env("YOOKASSA_PAYMENT_SUBJECT", "service")
+YOOKASSA_TAX_SYSTEM_CODE = _clean_env("YOOKASSA_TAX_SYSTEM_CODE", "")
 PAYMENTS_ENABLED = bool(SHOP_ID and SECRET_KEY)
 IS_HTTPS = BASE_URL.startswith("https://")
 
 if PAYMENTS_ENABLED:
     Configuration.account_id = SHOP_ID
     Configuration.secret_key = SECRET_KEY
+    Configuration.timeout = 20.0
+    Configuration.max_attempts = 2
+else:
+    log.warning("YooKassa disabled: set YOOKASSA_SHOP_ID and YOOKASSA_SECRET_KEY in Amvera Variables")
 
 YC_API_KEY = _clean_env("YC_API_KEY")
 YC_FOLDER_ID = _clean_env("YC_FOLDER_ID")
@@ -149,7 +303,7 @@ def _yc_model_uri() -> str:
 CLOUDRU_BASE_URL = _clean_env("CLOUDRU_BASE_URL", "https://foundation-models.api.cloud.ru/v1").rstrip("/")
 CLOUDRU_API_KEY = _clean_env("CLOUDRU_API_KEY")
 GIGACHAT_MODEL = _clean_env("GIGACHAT_MODEL", "GigaChat/GigaChat-4-708B-A41")
-GIGACHAT_CONTEXT = int(_clean_env("GIGACHAT_CONTEXT", "3"))
+GIGACHAT_CONTEXT = _int_env("GIGACHAT_CONTEXT", 3, 1, 50)
 GIGACHAT_SORT = _clean_env("GIGACHAT_SORT", "price")
 
 cloudru_client = None
@@ -174,35 +328,41 @@ def _mark_gigachat_dead(reason: str, block_sec: int = 3600):
     log.warning("GigaChat disabled: %s", reason)
 
 
-FREE_TRIALS = 3
-UNLIMITED_DAYS = 30
-PRICE_RUB = "299.00"
-MAX_FILES_PER_REQUEST = 5
+FREE_TRIALS = _int_env("FREE_TRIALS", 3, 0, 100)
+UNLIMITED_DAYS = _int_env("UNLIMITED_DAYS", 30, 1, 3650)
+try:
+    PRICE_RUB = str(Decimal(_clean_env("PRICE_RUB", "299.00")).quantize(Decimal("0.01")))
+    if Decimal(PRICE_RUB) <= 0:
+        raise InvalidOperation()
+except (InvalidOperation, ValueError):
+    PRICE_RUB = "299.00"
+    log.warning("Invalid PRICE_RUB env; using %s", PRICE_RUB)
+MAX_FILES_PER_REQUEST = _int_env("MAX_FILES_PER_REQUEST", 5, 1, 20)
 MAX_FILE_SIZE = 5 * 1024 * 1024
 MAX_TOTAL_SIZE = 20 * 1024 * 1024
 MAX_CONTENT_LENGTH = MAX_TOTAL_SIZE + 5 * 1024 * 1024
 MAX_EDITS_SIZE = 2 * 1024 * 1024
 ZIP_MAX_SIZE = 50 * 1024 * 1024
 MAX_VIDEO_SIZE = 100 * 1024 * 1024
-TASK_TTL = 180
-MAX_TASKS = 5
-MAX_CONCURRENT_TASKS_GLOBAL = 3
-MAX_INPUT_LINES = 3000
+TASK_TTL = _int_env("TASK_TTL", 1800, 300, 86400)
+MAX_TASKS = _int_env("MAX_TASKS", 100, 10, 1000)
+MAX_CONCURRENT_TASKS_GLOBAL = _int_env("MAX_CONCURRENT_TASKS_GLOBAL", 3, 1, 20)
+MAX_INPUT_LINES = _int_env("MAX_INPUT_LINES", 3000, 50, 20000)
 MAX_TRANSLATE_CALLS_PER_FILE = 1500
-CACHE_TTL_DAYS = 60
-_PAYMENT_LOCK_TTL = 300
+CACHE_TTL_DAYS = _int_env("CACHE_TTL_DAYS", 60, 1, 365)
+_PAYMENT_LOCK_TTL = 60
 
 # === СКОРОСТЬ ===
-YANDEX_BATCH_SIZE = max(1, int(_clean_env("YANDEX_BATCH_SIZE", "60")))
-GIGACHAT_BATCH_SIZE = max(1, int(_clean_env("GIGACHAT_BATCH_SIZE", "40")))
-BATCH_CONCURRENCY = max(1, int(_clean_env("BATCH_CONCURRENCY", "10")))
-YANDEX_CONCURRENCY = max(1, int(_clean_env("YANDEX_CONCURRENCY", "10")))
+YANDEX_BATCH_SIZE = _int_env("YANDEX_BATCH_SIZE", 60, 1, 200)
+GIGACHAT_BATCH_SIZE = _int_env("GIGACHAT_BATCH_SIZE", 40, 1, 200)
+BATCH_CONCURRENCY = _int_env("BATCH_CONCURRENCY", 10, 1, 30)
+YANDEX_CONCURRENCY = _int_env("YANDEX_CONCURRENCY", 10, 1, 30)
 CACHE_MEM_MAX = 10000
 USER_CACHE_TTL = 5.0
 
 GLOSSARY_MAX_TERMS = 10
 FREE_TRIALS_PER_IP = 3
-_EMAIL_RE = re.compile(r"^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 CPS_MAX = 20.0
 CPS_MIN = 5.0
 TARGET_CPS = 16.0
@@ -225,15 +385,48 @@ ENGINES = {"yandexgpt": "YandexGPT", "gigachat": "GigaChat", "hybrid": "Гибр
 YOOKASSA_ALLOWED_NETS = [ipaddress.ip_network(x) for x in ["185.71.76.0/27", "185.71.77.0/27", "77.75.153.0/25", "77.75.154.128/25", "77.75.156.11/32", "77.75.156.35/32", "2a02:5180::/32"]]
 
 
+def _trusted_proxy_networks():
+    raw = _clean_env(
+        "TRUSTED_PROXIES",
+        "127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10",
+    )
+    nets = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(part, strict=False))
+        except ValueError:
+            log.warning("Ignoring invalid TRUSTED_PROXIES entry: %s", part)
+    return nets
+
+
+_TRUSTED_PROXY_NETS = _trusted_proxy_networks()
+
+
+def _is_trusted_proxy(ip_text: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_text)
+    except ValueError:
+        return False
+    return any(ip in net for net in _TRUSTED_PROXY_NETS)
+
+
 def _resolve_client_ip(request: Request) -> str:
-    """Первый IP из X-Forwarded-For (Amvera), иначе peer."""
+    """Resolve client IP by walking XFF from the proxy side, ignoring trusted hops."""
     peer = request.client.host if request.client else ""
-    xff = request.headers.get("x-forwarded-for", "")
-    if xff:
-        first = xff.split(",")[0].strip()
-        if first:
-            return first
-    return peer
+    raw_chain = [part.strip() for part in request.headers.get("x-forwarded-for", "").split(",") if part.strip()]
+    current = peer
+    for candidate in reversed(raw_chain):
+        if not _is_trusted_proxy(current):
+            break
+        try:
+            ipaddress.ip_address(candidate)
+        except ValueError:
+            break
+        current = candidate
+    return current or peer or "0.0.0.0"
 
 
 SEO_PAGES = {
@@ -243,7 +436,7 @@ SEO_PAGES = {
     "lrc": {"path": "/translate-lrc", "title": "Перевод LRC", "description": "Перевод LRC.", "h1": "Перевод LRC", "lead": "Миллисекунды", "format_ext": ".lrc", "intro": "LRC — для караоке.", "how_to": [], "benefits": [], "faq": [], "seo_text": "LRC — для караоке."},
 }
 
-limiter = Limiter(key_func=get_remote_address)
+limiter = Limiter(key_func=_resolve_client_ip)
 _payment_locks: Dict[str, float] = {}
 _payment_lock_obj = asyncio.Lock()
 _giga_sem = asyncio.Semaphore(6)
@@ -252,6 +445,7 @@ _yandex_fatal_until = 0.0
 
 _mem_cache: "OrderedDict[str, str]" = OrderedDict()
 _user_cache: Dict[str, Tuple[dict, float]] = {}
+_background_tasks = set()
 
 
 class TaskCancelled(Exception):
@@ -301,7 +495,7 @@ async def _keepalive_loop():
         await asyncio.sleep(45)
         try:
             import urllib.request as _ur
-            await asyncio.to_thread(_ur.urlopen, BASE_URL + "/health", 3)
+            await asyncio.to_thread(_ur.urlopen, BASE_URL + "/health", timeout=5)
         except Exception:
             pass
 
@@ -321,13 +515,17 @@ async def _probe_gigachat():
         log.warning("GigaChat probe failed: %s", e)
 
 
+def _cleanup_old_cache_sync() -> None:
+    cutoff = (datetime.now() - timedelta(days=CACHE_TTL_DAYS)).isoformat()
+    with get_db() as conn:
+        conn.execute("DELETE FROM translation_cache WHERE julianday(created_at) < julianday(?)", (cutoff,))
+
+
 async def _periodic_cache_cleanup():
     while True:
         await asyncio.sleep(6 * 3600)
         try:
-            cutoff = (datetime.now() - timedelta(days=CACHE_TTL_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
-            with get_db() as conn:
-                conn.execute("DELETE FROM translation_cache WHERE created_at < ?", (cutoff,))
+            await asyncio.to_thread(_cleanup_old_cache_sync)
         except Exception as e:
             log.warning("Cache cleanup: %s", e)
 
@@ -342,17 +540,29 @@ async def _cleanup_payment_locks():
 
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_db()
-    _ensure_ip_trials_table()
-    log.info("DB init. Yandex=%s (model=%s), Giga=%s, Pay=%s, batch=%d, conc=%d", bool(yandexgpt_client), YC_MODEL, bool(cloudru_client), PAYMENTS_ENABLED, YANDEX_BATCH_SIZE, YANDEX_CONCURRENCY)
-    tasks = [asyncio.create_task(_periodic_cache_cleanup()), asyncio.create_task(_cleanup_payment_locks()), asyncio.create_task(_keepalive_loop()), asyncio.create_task(_probe_gigachat())]
+    await asyncio.to_thread(init_db)
+    await asyncio.to_thread(_ensure_ip_trials_table)
+    log.info(
+        "DB init OK (%s). Yandex=%s model=%s, Giga=%s, Pay=%s, receipt=%s, base_url=%s, templates=%s",
+        "ok", bool(yandexgpt_client), YC_MODEL, bool(cloudru_client), PAYMENTS_ENABLED,
+        YOOKASSA_RECEIPT, BASE_URL, TEMPLATES_DIR,
+    )
+    if PAYMENTS_ENABLED and ("localhost" in BASE_URL or "127.0.0.1" in BASE_URL):
+        log.warning("BASE_URL is local; payment return_url will use public Host from request")
+    tasks = [
+        asyncio.create_task(_periodic_cache_cleanup()),
+        asyncio.create_task(_cleanup_payment_locks()),
+        asyncio.create_task(_probe_gigachat()),
+    ]
+    if _clean_env("KEEPALIVE", "0") == "1":
+        tasks.append(asyncio.create_task(_keepalive_loop()))
     try:
         yield
     finally:
         for t in tasks:
             t.cancel()
         for t in tasks:
-            with contextlib.suppress(asyncio.CancelledError):
+            with contextlib.suppress(asyncio.CancelledError, Exception):
                 await t
         if _SHARED_HTTP_CLIENT:
             with contextlib.suppress(Exception):
@@ -362,8 +572,59 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Subtitle Translator", lifespan=lifespan)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-templates = Jinja2Templates(directory="templates")
-app.mount("/static", StaticFiles(directory="static"), name="static")
+templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_error_handler(request: Request, exc: StarletteHTTPException):
+    detail = exc.detail
+    action = None
+    if isinstance(detail, dict):
+        message = str(detail.get("message") or detail.get("error") or "Ошибка запроса")
+        action = detail.get("action")
+    elif isinstance(detail, list):
+        first = detail[0] if detail and isinstance(detail[0], dict) else {}
+        field = ".".join(str(x) for x in (first.get("loc") or []) if str(x) != "body")
+        message = f"Проверьте поле {field}: {first.get('msg', 'некорректное значение')}" if field else "Проверьте отправленные данные"
+    else:
+        message = str(detail or "Ошибка запроса")
+    payload = {"detail": detail, "message": message, "error": message}
+    if action:
+        payload["action"] = action
+    return JSONResponse(status_code=exc.status_code, content=payload, headers=getattr(exc, "headers", None))
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error_handler(request: Request, exc: RequestValidationError):
+    errors = exc.errors()
+    first = errors[0] if errors and isinstance(errors[0], dict) else {}
+    loc = [str(x) for x in (first.get("loc") or []) if str(x) not in ("body", "query", "form")]
+    message = f"Проверьте поле {'.'.join(loc)}: {first.get('msg', 'некорректные данные')}" if first else "Некорректный запрос"
+    return JSONResponse(
+        status_code=422,
+        content={"detail": errors, "message": message, "error": message, "action": "check_fields"},
+    )
+
+
+@app.exception_handler(Exception)
+async def _unhandled_error_handler(request: Request, exc: Exception):
+    log.exception("Unhandled error on %s %s", request.method, request.url.path)
+    if request.url.path.startswith("/create-payment") or request.url.path.startswith("/yookassa-webhook"):
+        message = "Внутренняя ошибка при обработке платежа. Повторите попытку через минуту или проверьте логи Amvera — детали записаны в журнал."
+    else:
+        message = "Внутренняя ошибка сервера. Повторите попытку или проверьте логи Amvera."
+    return JSONResponse(
+        status_code=500,
+        content={"detail": {"message": message, "action": "server_error"}, "message": message, "error": message},
+    )
+
+
+def _render(name: str, request: Request, context: dict):
+    ctx = dict(context)
+    ctx["request"] = request
+    ctx["_app_js"] = _APP_JS
+    return templates.TemplateResponse(request=request, name=name, context=ctx)
 
 
 def _get_user_readonly(session_id: Optional[str]) -> Optional[dict]:
@@ -433,28 +694,38 @@ def try_consume_trial(session_id: str) -> bool:
 
 
 def activate_unlimited(session_id: str):
+    if not session_id:
+        raise ValueError("session_id is required")
     until = (datetime.now() + timedelta(days=UNLIMITED_DAYS)).isoformat()
     today = datetime.now().date().isoformat()
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT unlimited_until FROM users WHERE session_id = ?", (session_id,)).fetchone()
+        already_active = False
         if row and row["unlimited_until"]:
             try:
-                if datetime.fromisoformat(row["unlimited_until"]) > datetime.now():
-                    conn.execute("UPDATE users SET files_today = 0 WHERE session_id = ?", (session_id,))
-                    _invalidate_user(session_id)
-                    return
-            except ValueError:
-                pass
-        conn.execute("""INSERT INTO users (session_id, unlimited_until, files_today, day, free_trials_used) VALUES (?, ?, 0, ?, 0) ON CONFLICT(session_id) DO UPDATE SET unlimited_until = excluded.unlimited_until, files_today = 0""", (session_id, until, today))
+                already_active = datetime.fromisoformat(row["unlimited_until"]) > datetime.now()
+            except (ValueError, TypeError):
+                already_active = False
+        if not already_active:
+            conn.execute(
+                """INSERT INTO users (session_id, unlimited_until, files_today, day, free_trials_used)
+                   VALUES (?, ?, 0, ?, 0)
+                   ON CONFLICT(session_id) DO UPDATE SET unlimited_until = excluded.unlimited_until,
+                       files_today = 0, day = excluded.day""",
+                (session_id, until, today),
+            )
     _invalidate_user(session_id)
-    log.info("Unlimited activated for %s", session_id)
+    if already_active:
+        log.info("Unlimited already active for %s (duplicate notification ignored)", session_id)
+    else:
+        log.info("Unlimited activated for %s", session_id)
 
 
 def _has_active_payment(session_id: str) -> bool:
     cutoff = (datetime.now() - timedelta(minutes=5)).isoformat()
     with get_db() as conn:
-        row = conn.execute("SELECT 1 FROM payments WHERE session_id = ? AND created_at > ? AND status = 'pending' LIMIT 1", (session_id, cutoff)).fetchone()
+        row = conn.execute("SELECT 1 FROM payments WHERE session_id = ? AND julianday(created_at) > julianday(?) AND status = 'pending' LIMIT 1", (session_id, cutoff)).fetchone()
         return row is not None
 
 
@@ -675,8 +946,8 @@ async def translate_yandexgpt(text: str, target_lang: str, glossary: Optional[Di
         return text
     glossary_block = ""
     if glossary:
-        rules = "\\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
-        glossary_block = f"\\n\\nОБЯЗАТЕЛЬНЫЙ ГЛОССАРИЙ:\\n{rules}"
+        rules = "\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
+        glossary_block = f"\n\nОБЯЗАТЕЛЬНЫЙ ГЛОССАРИЙ:\n{rules}"
     system_prompt = f"Ты профессиональный переводчик субтитров на {LANGUAGES.get(target_lang, target_lang)}. Сохраняй стиль, имена, термины. Верни только перевод без пояснений.{glossary_block}"
     try:
         async with _yandex_sem:
@@ -733,8 +1004,8 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str, context:
 
     glossary_block = ""
     if glossary:
-        rules = "\\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
-        glossary_block = f"\\n\\nГЛОССАРИЙ:\\n{rules}\\n"
+        rules = "\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
+        glossary_block = f"\n\nГЛОССАРИЙ:\n{rules}\n"
 
     async def _chunk(chunk: List[str]) -> List[str]:
         global _yandex_fatal_until
@@ -742,8 +1013,8 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str, context:
             return []
         if _breaker_yandex.is_open() or time.time() < _yandex_fatal_until:
             return list(chunk)
-        numbered = "\\n".join(f"{i+1}. {t}" for i, t in enumerate(chunk))
-        prompt = f"{glossary_block}\\n{numbered}" if glossary_block else numbered
+        numbered = "\n".join(f"{i+1}. {t}" for i, t in enumerate(chunk))
+        prompt = f"{glossary_block}\n{numbered}" if glossary_block else numbered
         _force_ru = False
         for attempt in range(retries + 1):
             if _breaker_yandex.is_open() or time.time() < _yandex_fatal_until:
@@ -833,19 +1104,19 @@ async def translate_gigachat_batch(texts: List[str], target_lang: str, context: 
     if not _d_uniq:
         return [_d_cache.get(t, t) for t in texts]
 
-    ctx_block = "\\n".join(f"[контекст] {c}" for c in (context or []) if c.strip())
+    ctx_block = "\n".join(f"[контекст] {c}" for c in (context or []) if c.strip())
     glossary_block = ""
     if glossary:
-        rules = "\\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
-        glossary_block = f"\\n\\nГЛОССАРИЙ:\\n{rules}\\n"
-    numbered = "\\n".join(f"{i+1}. {t}" for i, t in enumerate(_d_uniq))
+        rules = "\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
+        glossary_block = f"\n\nГЛОССАРИЙ:\n{rules}\n"
+    numbered = "\n".join(f"{i+1}. {t}" for i, t in enumerate(_d_uniq))
     _force_g = False
 
     for attempt in range(retries + 1):
         if not _gigachat_available():
             break
         force = " ВАЖНО: переведи каждую строку." if _force_g else ""
-        prompt = f"{ctx_block}{glossary_block}\\nПереведи на язык «{LANGUAGES.get(target_lang, target_lang)}». Сохраняй стиль.{force} Отвечай строго «1. <текст>».\\n\\n{numbered}"
+        prompt = f"{ctx_block}{glossary_block}\nПереведи на язык «{LANGUAGES.get(target_lang, target_lang)}». Сохраняй стиль.{force} Отвечай строго «1. <текст>».\n\n{numbered}"
         async with _giga_sem:
             try:
                 resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты переводчик субтитров."}, {"role": "user", "content": prompt}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}}), timeout=30.0)
@@ -884,10 +1155,10 @@ async def translate_gigachat_polish_batch(originals: List[str], base_translation
         return base_translations
     glossary_block = ""
     if glossary:
-        rules = "\\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
-        glossary_block = f"\\nГлоссарий: {rules}\\n"
-    numbered = "\\n".join(f"{i+1}. {b}" for i, b in enumerate(base_translations))
-    prompt = f"Отредактируй каждый перевод, сделай естественным, сохрани смысл и имена.{glossary_block}\\nВерни строго «1. <текст>».\\n\\n{numbered}"
+        rules = "\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
+        glossary_block = f"\nГлоссарий: {rules}\n"
+    numbered = "\n".join(f"{i+1}. {b}" for i, b in enumerate(base_translations))
+    prompt = f"Отредактируй каждый перевод, сделай естественным, сохрани смысл и имена.{glossary_block}\nВерни строго «1. <текст>».\n\n{numbered}"
     for attempt in range(retries + 1):
         if not _gigachat_available():
             break
@@ -926,9 +1197,9 @@ async def translate_hybrid(text: str, target_lang: str, context: Optional[List[s
         return base
     glossary_block = ""
     if glossary:
-        rules = "\\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
-        glossary_block = f"\\nГлоссарий: {rules}\\n"
-    polish = f"Отредактируй перевод субтитра, сделай естественным.{glossary_block}\\nОригинал: {text}\\nМашинный перевод: {base}"
+        rules = "\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
+        glossary_block = f"\nГлоссарий: {rules}\n"
+    polish = f"Отредактируй перевод субтитра, сделай естественным.{glossary_block}\nОригинал: {text}\nМашинный перевод: {base}"
     async with _giga_sem:
         try:
             resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты редактор субтитров."}, {"role": "user", "content": polish}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}}), timeout=20.0)
@@ -953,8 +1224,8 @@ def detect_untranslated(text: str, target_lang: str) -> bool:
     if target_lang == "ru":
         return bool(re.search(r"[a-zA-Z]{6,}", cleaned))
     if target_lang == "en":
-        return bool(re.search(r"[\\u0400-\\u04FF\\u3040-\\u30FF\\uAC00-\\uD7AF]{2,}", cleaned))
-    return bool(re.search(r"[\\u0400-\\u04FF\\u3040-\\u30FF\\uAC00-\\uD7AF]{3,}", cleaned))
+        return bool(re.search(r"[\u0400-\u04FF\u3040-\u30FF\uAC00-\uD7AF]{2,}", cleaned))
+    return bool(re.search(r"[\u0400-\u04FF\u3040-\u30FF\uAC00-\uD7AF]{3,}", cleaned))
 
 
 def detect_duplicates(rows: List[dict]) -> Dict[str, List[int]]:
@@ -1014,7 +1285,7 @@ def auto_wrap(text: str, max_chars: int = 42, is_ass: bool = False) -> str:
             i = m.end()
             continue
         ch = text[i]
-        if ch in " \\t":
+        if ch in " \t":
             if in_w:
                 wc += 1
                 in_w = False
@@ -1026,7 +1297,7 @@ def auto_wrap(text: str, max_chars: int = 42, is_ass: bool = False) -> str:
         i += 1
     if not pos:
         return text
-    sep = "\\\\N" if is_ass else "\\n"
+    sep = "\\N" if is_ass else "\n"
     return text[:pos] + sep + text[pos+1:].lstrip()
 
 
@@ -1039,7 +1310,7 @@ def count_ass_tags(t):
 
 
 def _strip_n(s):
-    return s.replace(r"\\N", " ") if isinstance(s, str) else s
+    return s.replace(r"\N", " ") if isinstance(s, str) else s
 
 
 def validate_ass_sections(text: str) -> List[str]:
@@ -1087,7 +1358,7 @@ def apply_speakers_to_vtt(vtt_text: str, speaker_map: Dict[int, str]) -> str:
     out = []
     idx = -1
     for line in vtt_text.splitlines():
-        if re.match(r"^\\d+$", line.strip()):
+        if re.match(r"^\d+$", line.strip()):
             idx += 1
             out.append(line)
             continue
@@ -1099,7 +1370,7 @@ def apply_speakers_to_vtt(vtt_text: str, speaker_map: Dict[int, str]) -> str:
             out.append(f"<v {sp}>{line.strip()}</v>")
         else:
             out.append(line)
-    return "\\n".join(out)
+    return "\n".join(out)
 
 
 def apply_speakers_to_ass(subs, speaker_map: Dict[int, str]) -> None:
@@ -1202,13 +1473,13 @@ def compose_lrc(lines, bilingual=False):
             out.append(f"{ts}{it['original']}")
         else:
             out.append(f"{ts}{it['text']}")
-    return "\\n".join(out)
+    return "\n".join(out)
 
 
 def decode_bytes_detailed(raw: bytes) -> Tuple[str, str, bool]:
-    if raw.startswith(b"\\xef\\xbb\\xbf"):
+    if raw.startswith(b"\xef\xbb\xbf"):
         return raw.decode("utf-8-sig"), "utf-8-sig", False
-    if raw.startswith((b"\\xff\\xfe", b"\\xfe\\xff")):
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
         return raw.decode("utf-16"), "utf-16-bom", False
     if len(raw) >= 4 and len(raw) % 2 == 0:
         odd = sum(1 for i in range(1, len(raw), 2) if raw[i] == 0)
@@ -1236,15 +1507,15 @@ def decode_bytes(raw):
 
 
 def normalize_srt_timestamps(text: str) -> str:
-    return _SRT_TS_DOT_RE.sub(r"\\1,\\2", text)
+    return _SRT_TS_DOT_RE.sub(r"\1,\2", text)
 
 
 def sanitize_filename(name):
     name = os.path.basename(name or "").strip()
     name = "".join(ch for ch in name if unicodedata.category(ch)[0] != "C")
-    name = unicodedata.normalize("NFKC", name).lstrip("/\\\\.")
-    name = name.replace("/", "_").replace("\\\\", "_").replace(":", "_").replace("..", "_")
-    name = re.sub(r"[^\\w\\-.]", "_", name, flags=re.UNICODE)
+    name = unicodedata.normalize("NFKC", name).lstrip("/\\.")
+    name = name.replace("/", "_").replace("\\", "_").replace(":", "_").replace("..", "_")
+    name = re.sub(r"[^\w\-.]", "_", name, flags=re.UNICODE)
     if not name or name in (".", "..") or not name.strip("._ "):
         return "file"
     if len(name) > 120:
@@ -1268,7 +1539,7 @@ def unique_name(name, used):
 
 
 def check_line(text, max_chars, is_lrc=False):
-    lines = text.split("\\n")
+    lines = text.split("\n")
     warnings = [f"Строка длиной {len(l)} > {max_chars}" for l in lines if len(l) > max_chars]
     if not is_lrc and len(lines) > 2:
         warnings.append(f"{len(lines)} строк (>2)")
@@ -1276,7 +1547,7 @@ def check_line(text, max_chars, is_lrc=False):
 
 
 def _bilingual_sep(ext):
-    return "|" if ext == ".sub" else "\\n"
+    return "|" if ext == ".sub" else "\n"
 
 
 def _fmt_td(td: timedelta):
@@ -1285,7 +1556,7 @@ def _fmt_td(td: timedelta):
 
 
 def _cd_header(filename):
-    ascii_name = re.sub(r"[^\\w\\-.]", "_", filename, flags=re.ASCII) or "file"
+    ascii_name = re.sub(r"[^\w\-.]", "_", filename, flags=re.ASCII) or "file"
     return 'attachment; filename="{0}"; filename*=UTF-8\'\'{1}'.format(ascii_name, quote(filename))
 @dataclass
 class Task:
@@ -1357,12 +1628,20 @@ def _cleanup_output(path: str):
 
 def cleanup_tasks():
     now = time.time()
-    for k in [k for k, v in TASKS.items() if now - v.started_at > TASK_TTL]:
+    expired = [
+        k for k, v in list(TASKS.items())
+        if v.status in ("done", "error") and now - v.started_at > TASK_TTL
+    ]
+    for k in expired:
         _cleanup_output(TASKS[k].output_path)
         TASKS.pop(k, None)
-    if len(TASKS) > MAX_TASKS:
-        finished = sorted([k for k, v in TASKS.items() if v.status in ("done", "error")], key=lambda k: TASKS[k].started_at)
-        for k in finished[:len(TASKS) - MAX_TASKS]:
+    finished = sorted(
+        [k for k, v in list(TASKS.items()) if v.status in ("done", "error")],
+        key=lambda k: TASKS[k].started_at,
+    )
+    overflow = max(0, len(finished) - max(0, MAX_TASKS - sum(1 for v in TASKS.values() if v.status not in ("done", "error"))))
+    for k in finished[:overflow]:
+        if k in TASKS:
             _cleanup_output(TASKS[k].output_path)
             TASKS.pop(k, None)
 
@@ -1567,7 +1846,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
         task.progress = offset + len(parsed)
 
         if output_format == "txt":
-            out = "\\n".join((f"{item.get('original','')}\\n{item['text']}" if bilingual else item["text"]) for item in parsed if item["text"].strip())
+            out = "\n".join((f"{item.get('original','')}\n{item['text']}" if bilingual else item["text"]) for item in parsed if item["text"].strip())
         else:
             out = compose_lrc(parsed, bilingual=bilingual)
         return out, rows, parsed
@@ -1683,7 +1962,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
     task.progress = offset + len(events)
 
     if output_format == "txt":
-        out = "\\n".join((f"{r['original']}\\n{r['translated']}" if bilingual else r["translated"]) for r in rows)
+        out = "\n".join((f"{r['original']}\n{r['translated']}" if bilingual else r["translated"]) for r in rows)
         return out, rows, subs
 
     out_subs = None
@@ -1749,17 +2028,18 @@ def build_qc_report(task: Task) -> str:
     total = len(issue_idx) + (0 if task.styles_preserved else 1)
     lines.append("✓ Проблем нет" if total == 0 else f"⚠ Проблем: {total}")
     lines.append("=" * 60)
-    return "\\n".join(lines)
+    return "\n".join(lines)
 
 
 def build_qc_html(task: Task) -> str:
+    esc = lambda value: html_lib.escape(str(value if value is not None else ""))
     rows = task.structured
     cps = task.cps_stats or {}
     enc = task.encoding_info or {}
     issues = []
     for k in ("same_translation_diff_origin", "consecutive_duplicates", "untranslated_literal"):
         if cps.get(k):
-            issues.append(f"{k}: {cps[k]}")
+            issues.append(f"{esc(k)}: {esc(cps[k])}")
     if not task.styles_preserved:
         issues.append(f"Потеряно тегов ASS: {task.tags_before - task.tags_after}")
     if task.retimed:
@@ -1769,31 +2049,21 @@ def build_qc_html(task: Task) -> str:
         issues.append(f"Сбой движка: {fb_count}")
     rows_html = []
     for r in rows:
-        cls = ""
-        if r.get("cps_flag") == "fast":
-            cls = "row-fast"
-        elif r.get("fallback"):
-            cls = "row-fallback"
-        elif r.get("is_literal_dup"):
-            cls = "row-dup"
-        elif r.get("untranslated"):
-            cls = "row-untr"
+        cls = "row-fast" if r.get("cps_flag") == "fast" else ("row-fallback" if r.get("fallback") else ("row-dup" if r.get("is_literal_dup") else ("row-untr" if r.get("untranslated") else "")))
         flags = []
         if r.get("retimed"):
-            flags.append(f"<span class='b b-r'>retimed {r.get('cps_before')} → {r.get('cps_after')}</span>")
+            flags.append(f"<span class='b b-r'>retimed {esc(r.get('cps_before'))} → {esc(r.get('cps_after'))}</span>")
         if r.get("cps_flag") == "fast":
-            flags.append(f"<span class='b b-r'>CPS {r['cps']}</span>")
+            flags.append(f"<span class='b b-r'>CPS {esc(r['cps'])}</span>")
         if r.get("fallback"):
             flags.append("<span class='b b-p'>сбой</span>")
         if r.get("is_literal_dup"):
             flags.append("<span class='b b-y'>не переведено</span>")
-        if r.get("glossary_applied"):
-            flags.append("<span class='b b-g'>глоссарий</span>")
-        rows_html.append(f"<tr class='{cls}'><td>{r['index']+1}</td><td class='ts'>{r['time']}</td><td>{r['original'][:200]}</td><td>{r['translated'][:200]}<br>{' '.join(flags)}</td></tr>")
-    return f"""<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><title>QC — {task.filename}</title>
-<style>body{{font-family:-apple-system,sans-serif;background:#f7f8fb;padding:20px;color:#0f172a;max-width:1200px;margin:0 auto}}h1{{font-size:22px;margin-bottom:12px}}.summary{{background:#fff;border-radius:12px;padding:16px;margin-bottom:16px}}.summary div{{font-size:14px;margin:6px 0}}.summary .k{{color:#64748b;display:inline-block;min-width:220px}}table{{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden;font-size:13px}}th{{background:#f8fafc;padding:10px;text-align:left;border-bottom:1px solid #e2e8f0}}td{{padding:8px 10px;border-bottom:1px solid #e2e8f0;vertical-align:top}}.ts{{color:#64748b;font-family:monospace;font-size:11px;white-space:nowrap}}.row-fast{{background:#fef2f2}}.row-fallback{{background:#e0e7ff}}.row-dup{{background:#fef3c7}}.row-untr{{background:#fce7f3}}.b{{display:inline-block;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:600;margin-right:4px}}.b-r{{background:#fee2e2;color:#dc2626}}.b-p{{background:#ddd6fe;color:#5b21b6}}.b-y{{background:#fef3c7;color:#92400e}}.b-g{{background:#d1fae5;color:#065f46}}.issues{{background:#fff3cd;border:1px solid #ffc107;border-radius:8px;padding:10px;margin-bottom:16px}}</style></head><body>
-<h1>QC: {task.filename}</h1>
-<div class="summary"><div><span class="k">Движок:</span><strong>{task.engine}</strong></div><div><span class="k">Формат:</span><strong>{task.ext}</strong></div><div><span class="k">Всего реплик:</span><strong>{len(rows)}</strong></div><div><span class="k">Средний CPS:</span><strong>{cps.get('avg', 0)}</strong></div><div><span class="k">Retimed:</span><strong>{cps.get('retimed', 0)}</strong></div><div><span class="k">Кодировка:</span><strong>{enc.get('encoding', '?')}</strong></div><div><span class="k">Сбой движка:</span><strong>{fb_count}</strong></div></div>
+        rows_html.append(f"<tr class='{cls}'><td>{esc(r['index']+1)}</td><td class='ts'>{esc(r['time'])}</td><td>{esc(r['original'][:200])}</td><td>{esc(r['translated'][:200])}<br>{' '.join(flags)}</td></tr>")
+    return f"""<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><title>QC — {esc(task.filename)}</title>
+<style>body{{font-family:-apple-system,sans-serif;background:#f7f8fb;padding:20px;color:#0f172a;max-width:1200px;margin:0 auto}}.summary,.issues{{background:#fff;border-radius:12px;padding:16px;margin-bottom:16px}}table{{width:100%;border-collapse:collapse;background:#fff}}th,td{{padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:left}}.ts{{font-family:monospace;font-size:11px}}.row-fast{{background:#fef2f2}}.row-fallback{{background:#e0e7ff}}.row-dup{{background:#fef3c7}}.row-untr{{background:#fce7f3}}.b{{display:inline-block;padding:1px 6px;border-radius:4px;font-size:10px;margin-right:4px}}</style></head><body>
+<h1>QC: {esc(task.filename)}</h1>
+<div class="summary">Движок: <b>{esc(task.engine)}</b> · Формат: {esc(task.ext)} · Реплик: {len(rows)} · Сбой движка: {fb_count} · Кодировка: {esc(enc.get('encoding', '?'))}</div>
 {f"<div class='issues'>{'<br>'.join(issues)}</div>" if issues else ""}
 <table><thead><tr><th>#</th><th>Тайм-код</th><th>Оригинал</th><th>Перевод</th></tr></thead><tbody>{''.join(rows_html)}</tbody></table></body></html>"""
 
@@ -1831,7 +2101,7 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
             except ValueError as e:
                 failed.append(str(e))
         if not parsed_all:
-            raise ValueError("Ни один файл не удалось разобрать:\\n" + "\\n".join(failed))
+            raise ValueError("Ни один файл не удалось разобрать:\n" + "\n".join(failed))
         task.total = grand_total
         user_glossary = dict(task.glossary) if task.glossary else {}
         task.glossary = user_glossary
@@ -1922,56 +2192,207 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
 
 
 def _check_yookassa_ip(request) -> bool:
-    ip_str = _resolve_client_ip(request)
-    try:
-        ip = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return False
-    return any(ip in net for net in YOOKASSA_ALLOWED_NETS)
+    candidates = [request.client.host if request.client else "", _resolve_client_ip(request)]
+    for candidate in candidates:
+        try:
+            ip = ipaddress.ip_address(candidate or "")
+        except ValueError:
+            continue
+        if any(ip in net for net in YOOKASSA_ALLOWED_NETS):
+            return True
+    return False
 
 
-def _insert_payment_row(payment_id: str, session_id: str, status: str) -> None:
+def _insert_payment_row(
+    payment_id: str,
+    session_id: str,
+    status: str,
+    confirmation_url: str = "",
+    email: str = "",
+) -> None:
+    now = datetime.now().isoformat()
     with get_db() as conn:
-        conn.execute("INSERT OR IGNORE INTO payments (payment_id, session_id, status, amount) VALUES (?, ?, ?, ?)", (payment_id, session_id, status, PRICE_RUB))
+        conn.execute(
+            """INSERT INTO payments (payment_id, session_id, status, amount, confirmation_url, email, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(payment_id) DO UPDATE SET status=excluded.status,
+                   confirmation_url=CASE WHEN excluded.confirmation_url != '' THEN excluded.confirmation_url ELSE payments.confirmation_url END,
+                   email=CASE WHEN excluded.email != '' THEN excluded.email ELSE payments.email END,
+                   updated_at=excluded.updated_at""",
+            (payment_id, session_id, status, PRICE_RUB, confirmation_url or "", email or "", now, now),
+        )
 
 
 def _fetch_payment_row(pid: str):
     with get_db() as conn:
-        return conn.execute("SELECT * FROM payments WHERE payment_id = ?", (pid,)).fetchone()
+        row = conn.execute("SELECT * FROM payments WHERE payment_id = ?", (pid,)).fetchone()
+    return dict(row) if row else None
+
+
+def _pending_payment_rows(session_id: str, limit: int = 5) -> List[dict]:
+    cutoff = (datetime.now() - timedelta(hours=24)).isoformat()
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM payments WHERE status='pending' AND session_id=? AND julianday(created_at) > julianday(?) ORDER BY created_at DESC LIMIT ?",
+            (session_id, cutoff, limit),
+        ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def _pending_payment_ids(session_id: str) -> List[str]:
+    return [r["payment_id"] for r in _pending_payment_rows(session_id, 5)]
+
+
+def _recent_payment_ids(session_id: str, limit: int = 8) -> List[str]:
     with get_db() as conn:
-        rows = conn.execute("SELECT payment_id FROM payments WHERE status='pending' AND session_id=? ORDER BY created_at DESC LIMIT 3", (session_id,)).fetchall()
+        rows = conn.execute(
+            "SELECT payment_id FROM payments WHERE session_id=? ORDER BY created_at DESC LIMIT ?",
+            (session_id, limit),
+        ).fetchall()
     return [r["payment_id"] for r in rows]
 
 
 def _find_session_by_email(email_clean: str):
+    now = datetime.now().isoformat()
     with get_db() as conn:
-        return conn.execute("SELECT session_id FROM users WHERE email = ? AND unlimited_until > ?", (email_clean, datetime.now().isoformat())).fetchone()
+        row = conn.execute(
+            "SELECT session_id FROM users WHERE email = ? AND julianday(unlimited_until) > julianday(?) ORDER BY unlimited_until DESC LIMIT 1",
+            (email_clean, now),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def _update_payment_status(pid: str, status: str) -> None:
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE payments SET status=?, updated_at=? WHERE payment_id=?",
+            (status, datetime.now().isoformat(), pid),
+        )
 
 
 def _mark_payment_succeeded(pid: str) -> None:
+    _update_payment_status(pid, "succeeded")
+
+
+def _save_user_email(session_id: str, email: str) -> None:
+    if not email:
+        return
+    today = datetime.now().date().isoformat()
     with get_db() as conn:
-        conn.execute("UPDATE payments SET status='succeeded', updated_at=CURRENT_TIMESTAMP WHERE payment_id=?", (pid,))
+        conn.execute(
+            """INSERT INTO users (session_id, email, files_today, day, free_trials_used)
+               VALUES (?, ?, 0, ?, 0)
+               ON CONFLICT(session_id) DO UPDATE SET email=excluded.email""",
+            (session_id, email, today),
+        )
+    _invalidate_user(session_id)
 
 
-async def _verify_payment(pid):
+async def _verify_payment(pid: str):
     try:
-        return await asyncio.to_thread(Payment.find_one, pid)
+        return await asyncio.wait_for(asyncio.to_thread(Payment.find_one, pid), timeout=25.0)
     except Exception as e:
-        log.warning("Payment verify %s: %s", pid, e)
+        log.warning("Payment.find_one failed (%s): %s", pid, _format_exception_brief(e))
         return None
+
+
+def _payment_metadata_sid(real) -> str:
+    meta = getattr(real, "metadata", None)
+    if isinstance(meta, dict):
+        value = meta.get("session_id")
+        return str(value).strip() if value else ""
+    return ""
+
+
+def _validate_paid_payment(real) -> Tuple[bool, str]:
+    if not real or getattr(real, "status", None) != "succeeded":
+        return False, "Статус платежа ещё не succeeded"
+    if getattr(real, "paid", True) is False:
+        return False, "Платёж отмечен как неоплаченный"
+    real_amount = getattr(getattr(real, "amount", None), "value", None)
+    real_currency = getattr(getattr(real, "amount", None), "currency", None)
+    try:
+        if real_amount is None or Decimal(str(real_amount)) != Decimal(PRICE_RUB):
+            return False, f"Неверная сумма платежа: {real_amount} (ожидалась {PRICE_RUB})"
+    except (InvalidOperation, ValueError):
+        return False, f"Некорректная сумма платежа: {real_amount}"
+    if real_currency != "RUB":
+        return False, f"Неверная валюта: {real_currency}"
+    return True, ""
+
+
+def _public_base_url(request: Request) -> str:
+    if BASE_URL and "localhost" not in BASE_URL and "127.0.0.1" not in BASE_URL and BASE_URL.startswith(("http://", "https://")):
+        return BASE_URL.rstrip("/")
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme or "https").split(",")[0].strip().lower()
+    if proto not in ("http", "https"):
+        proto = "https"
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+    if host and re.fullmatch(r"[A-Za-z0-9.:\-\[\]]+", host) and "localhost" not in host:
+        return f"{proto}://{host}".rstrip("/")
+    return BASE_URL.rstrip("/")
+
+
+def _format_exception_brief(exc: Exception) -> str:
+    text = ""
+    if isinstance(exc, ApiError):
+        err = getattr(exc, "error", None)
+        content = getattr(exc, "content", None) or {}
+        description = getattr(err, "description", None) or (content.get("description") if isinstance(content, dict) else None)
+        code = getattr(err, "code", None) or (content.get("code") if isinstance(content, dict) else None)
+        parameter = getattr(err, "parameter", None) or (content.get("parameter") if isinstance(content, dict) else None)
+        pieces = [str(x) for x in (code, description, parameter) if x]
+        text = ": ".join(pieces) if pieces else str(exc)
+    else:
+        text = str(exc) or exc.__class__.__name__
+    text = " ".join(str(text).split())
+    return text[:450]
+
+
+def _yookassa_error_info(exc: Exception) -> Tuple[int, str, str]:
+    brief = _format_exception_brief(exc)
+    if isinstance(exc, UnauthorizedError):
+        return 502, "ЮKassa не приняла ключи магазина (401). Проверьте YOOKASSA_SHOP_ID и YOOKASSA_SECRET_KEY в Amvera и убедитесь, что shop_id и ключ из одного магазина и одного режима (test/live).", "config"
+    if isinstance(exc, ForbiddenError):
+        return 502, f"Недостаточно прав у ключа ЮKassa (403): {brief}. Проверьте настройки магазина и онлайн-кассу.", "config"
+    if isinstance(exc, TooManyRequestsError):
+        return 429, "ЮKassa временно ограничила частоту запросов. Повторите через 20–30 секунд.", "retry_later"
+    if isinstance(exc, BadRequestError):
+        return 400, f"ЮKassa отклонила платёж: {brief}", "check_payment"
+    if isinstance(exc, (ValueError, TypeError)):
+        return 400, f"Ошибка параметров платежа: {brief}", "email_required"
+    if isinstance(exc, ApiError):
+        return 502, f"Ошибка API ЮKassa: {brief}", "retry_later"
+    return 502, f"Не удалось получить ответ ЮKassa: {brief}", "retry_later"
 
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "time": datetime.now().isoformat(), "payments": PAYMENTS_ENABLED, "engines": {"yandexgpt": bool(yandexgpt_client), "gigachat": bool(cloudru_client)}, "model": YC_MODEL, "batch": YANDEX_BATCH_SIZE, "concurrency": YANDEX_CONCURRENCY, "breakers": {"yandex": _breaker_yandex.is_open(), "gigachat": _breaker_gigachat.is_open(), "hybrid": _breaker_hybrid.is_open()}, "tasks": {"total": len(TASKS), "active": sum(1 for v in TASKS.values() if v.status not in ("done", "error"))}}
+    secret_mode = "test" if SECRET_KEY.startswith("test_") else ("live" if SECRET_KEY.startswith("live_") else "unknown")
+    return {
+        "status": "ok",
+        "time": datetime.now().isoformat(),
+        "payments": PAYMENTS_ENABLED,
+        "payment_config": {
+            "shop_id_set": bool(SHOP_ID),
+            "secret_mode": secret_mode,
+            "receipt_enabled": YOOKASSA_RECEIPT,
+            "webhook_secret_set": bool(YOOKASSA_WEBHOOK_SECRET),
+            "ip_check": YOOKASSA_IP_CHECK,
+        },
+        "engines": {"yandexgpt": bool(yandexgpt_client), "gigachat": bool(cloudru_client)},
+        "video_module_installed": importlib.util.find_spec("media_processing") is not None,
+        "model": YC_MODEL,
+        "batch": YANDEX_BATCH_SIZE,
+        "concurrency": YANDEX_CONCURRENCY,
+        "breakers": {"yandex": _breaker_yandex.is_open(), "gigachat": _breaker_gigachat.is_open(), "hybrid": _breaker_hybrid.is_open()},
+        "tasks": {"total": len(TASKS), "active": sum(1 for v in TASKS.values() if v.status not in ("done", "error"))},
+    }
 
 
 @app.get("/robots.txt", response_class=PlainTextResponse, include_in_schema=False)
 async def robots_txt():
-    return "\\n".join(["User-agent: *", "Disallow: /health", "Disallow: /progress/", "Disallow: /download/", "Disallow: /download-with-edits/", "Disallow: /download-original/", "Disallow: /preview/", "Disallow: /yookassa-webhook/", "Disallow: /qc-report/", "Disallow: /cancel/", "", f"Sitemap: {BASE_URL}/sitemap.xml"])
+    return "\n".join(["User-agent: *", "Disallow: /health", "Disallow: /progress/", "Disallow: /download/", "Disallow: /download-with-edits/", "Disallow: /download-original/", "Disallow: /preview/", "Disallow: /yookassa-webhook", "Disallow: /qc-report/", "Disallow: /cancel/", "", f"Sitemap: {BASE_URL}/sitemap.xml"])
 
 
 @app.get("/sitemap.xml", include_in_schema=False)
@@ -1981,27 +2402,40 @@ async def sitemap_xml():
     for p in SEO_PAGES.values():
         parts.append(f'<url><loc>{xml_escape(BASE_URL + p["path"])}</loc><lastmod>{today}</lastmod><priority>0.8</priority></url>')
     parts.append('</urlset>')
-    return Response(content="\\n".join(parts), media_type="application/xml")
+    return Response(content="\n".join(parts), media_type="application/xml")
 
 
-def ensure_sid(response, sid):
-    if sid:
+def _valid_session_id(value) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9_\-]{16,128}", value))
+
+
+def _cookie_secure(request: Optional[Request] = None) -> bool:
+    if IS_HTTPS:
+        return True
+    if request is not None:
+        proto = request.headers.get("x-forwarded-proto", request.url.scheme or "").split(",")[0].strip().lower()
+        return proto == "https"
+    return False
+
+
+def ensure_sid(response, sid, request: Optional[Request] = None):
+    if _valid_session_id(sid):
         return sid
     new_sid = uuid.uuid4().hex
-    response.set_cookie("sid", new_sid, max_age=60 * 60 * 24 * 365, httponly=True, samesite="lax", secure=IS_HTTPS)
+    response.set_cookie("sid", new_sid, max_age=60 * 60 * 24 * 365, httponly=True, samesite="lax", secure=_cookie_secure(request))
     return new_sid
 
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request, response: Response, sid: Optional[str] = Cookie(None)):
-    sid = ensure_sid(response, sid)
+    sid = ensure_sid(response, sid, request)
     user = await aget_user(sid) or await aget_or_create_user(sid)
-    return templates.TemplateResponse("index.html", {"request": request, "languages": LANGUAGES, "engines": ENGINES, "unlimited": await ais_unlimited(sid), "free_trials_used": user["free_trials_used"], "free_trials_total": FREE_TRIALS, "trials_left": max(0, FREE_TRIALS - user["free_trials_used"]), "canonical_url": f"{BASE_URL}/", "max_files": MAX_FILES_PER_REQUEST, "payments_enabled": PAYMENTS_ENABLED, "yandexgpt_available": bool(yandexgpt_client), "gigachat_available": bool(cloudru_client)})
+    return _render("index.html", request, { "languages": LANGUAGES, "engines": ENGINES, "unlimited": await ais_unlimited(sid), "free_trials_used": user["free_trials_used"], "free_trials_total": FREE_TRIALS, "trials_left": max(0, FREE_TRIALS - user["free_trials_used"]), "canonical_url": f"{BASE_URL}/", "max_files": MAX_FILES_PER_REQUEST, "payments_enabled": PAYMENTS_ENABLED, "yandexgpt_available": bool(yandexgpt_client), "gigachat_available": bool(cloudru_client), "unlimited_days": UNLIMITED_DAYS, "price_rub": PRICE_RUB})
 
 
 @app.get("/info", response_class=HTMLResponse)
 async def info_page(request: Request):
-    return templates.TemplateResponse("info.html", {"request": request, "contact_email": CONTACT_EMAIL, "inn": INN})
+    return _render("info.html", request, {"contact_email": CONTACT_EMAIL, "inn": INN})
 
 
 @app.get("/translate-{fmt}", response_class=HTMLResponse)
@@ -2009,9 +2443,9 @@ async def seo_landing(fmt: str, request: Request, response: Response, sid: Optio
     page = SEO_PAGES.get(fmt)
     if not page:
         raise HTTPException(404)
-    sid = ensure_sid(response, sid)
+    sid = ensure_sid(response, sid, request)
     user = await aget_user(sid) or await aget_or_create_user(sid)
-    return templates.TemplateResponse("translate_format.html", {"request": request, "languages": LANGUAGES, "engines": ENGINES, "unlimited": await ais_unlimited(sid), "free_trials_used": user["free_trials_used"], "free_trials_total": FREE_TRIALS, "trials_left": max(0, FREE_TRIALS - user["free_trials_used"]), "canonical_url": BASE_URL + page["path"], "page": page, "seo_pages": SEO_PAGES, "max_files": MAX_FILES_PER_REQUEST, "payments_enabled": PAYMENTS_ENABLED, "yandexgpt_available": bool(yandexgpt_client), "gigachat_available": bool(cloudru_client)})
+    return _render("translate_format.html", request, { "languages": LANGUAGES, "engines": ENGINES, "unlimited": await ais_unlimited(sid), "free_trials_used": user["free_trials_used"], "free_trials_total": FREE_TRIALS, "trials_left": max(0, FREE_TRIALS - user["free_trials_used"]), "canonical_url": BASE_URL + page["path"], "page": page, "seo_pages": SEO_PAGES, "max_files": MAX_FILES_PER_REQUEST, "payments_enabled": PAYMENTS_ENABLED, "yandexgpt_available": bool(yandexgpt_client), "gigachat_available": bool(cloudru_client), "unlimited_days": UNLIMITED_DAYS, "price_rub": PRICE_RUB})
 
 
 @app.post("/start")
@@ -2020,7 +2454,7 @@ async def start(request: Request, response: Response, files: List[UploadFile] = 
     cl = request.headers.get("content-length")
     if cl and cl.isdigit() and int(cl) > MAX_CONTENT_LENGTH:
         raise HTTPException(413, detail={"message": f"Запрос больше {MAX_CONTENT_LENGTH // (1024*1024)} МБ", "action": "split_files"})
-    sid = ensure_sid(response, sid)
+    sid = ensure_sid(response, sid, request)
     if engine not in ENGINES:
         raise HTTPException(400, detail={"message": "Неизвестный движок", "action": "reload"})
     if engine == "yandexgpt" and not yandexgpt_client:
@@ -2074,10 +2508,11 @@ async def start(request: Request, response: Response, files: List[UploadFile] = 
             raise HTTPException(413, detail={"message": "Суммарно >20 МБ", "action": "split_files"})
         files_data.append((raw, name))
 
-    rough_lines = sum(raw.count(b"\\n") for raw, _ in files_data)
+    rough_lines = sum(raw.count(b"\n") for raw, _ in files_data)
     if rough_lines > MAX_INPUT_LINES * 6 * len(files_data):
         raise HTTPException(400, detail={"message": "Слишком много строк. Разбейте файл.", "action": "split_files"})
 
+    _acquire_task_slot(sid)
     client_ip = _resolve_client_ip(request)
     trial_consumed = False
     if not await ais_unlimited(sid):
@@ -2092,7 +2527,6 @@ async def start(request: Request, response: Response, files: List[UploadFile] = 
             else:
                 raise HTTPException(403, detail={"message": "Попытки исчерпаны. Платежи недоступны.", "action": "wait"})
 
-    _acquire_task_slot(sid)
     task_id = uuid.uuid4().hex
     new_task = Task(sid=sid)
     new_task.status = "preparing"
@@ -2102,7 +2536,9 @@ async def start(request: Request, response: Response, files: List[UploadFile] = 
     if user_glossary:
         new_task.glossary = user_glossary
     TASKS[task_id] = new_task
-    asyncio.create_task(translate_batch(task_id, files_data, target_lang, output_format, is_bilingual, engine))
+    _bg = asyncio.create_task(translate_batch(task_id, files_data, target_lang, output_format, is_bilingual, engine))
+    _background_tasks.add(_bg)
+    _bg.add_done_callback(_background_tasks.discard)
     sid_left = await atrials_left(sid)
     ip_left = ip_trials_left(request)
     trials_left = sid_left if sid_left is None else min(sid_left, ip_left)
@@ -2115,7 +2551,7 @@ async def start_video(request: Request, response: Response, file: UploadFile = F
     cl = request.headers.get("content-length")
     if cl and cl.isdigit() and int(cl) > MAX_VIDEO_SIZE + 5 * 1024 * 1024:
         raise HTTPException(413, detail={"message": "Видео слишком большое", "action": "replace_file"})
-    sid = ensure_sid(response, sid)
+    sid = ensure_sid(response, sid, request)
     if engine not in ENGINES:
         raise HTTPException(400, detail={"message": "Неизвестный движок", "action": "reload"})
     if engine == "yandexgpt" and not yandexgpt_client:
@@ -2138,9 +2574,13 @@ async def start_video(request: Request, response: Response, file: UploadFile = F
         raise HTTPException(413, detail={"message": f"{name}: больше {MAX_VIDEO_SIZE // (1024*1024)} МБ", "action": "replace_file"})
     try:
         from media_processing import video_to_srt
+    except ImportError:
+        raise HTTPException(503, detail={"message": "Видеообработка не установлена: добавьте media_processing.py и его зависимости в проект Amvera.", "action": "replace_file"})
+    try:
         srt_bytes, info = await video_to_srt(raw, name, target_lang)
     except Exception as e:
         raise HTTPException(400, detail={"message": f"Распознавание: {e}", "action": "replace_file"})
+    _acquire_task_slot(sid)
     client_ip = _resolve_client_ip(request)
     trial_consumed = False
     if not await ais_unlimited(sid):
@@ -2154,7 +2594,6 @@ async def start_video(request: Request, response: Response, file: UploadFile = F
                 raise HTTPException(403, detail={"message": "Попытки исчерпаны.", "note": "Файл сохранён.", "action": "pay", "payment_url": "/create-payment"})
             else:
                 raise HTTPException(403, detail={"message": "Попытки исчерпаны.", "action": "wait"})
-    _acquire_task_slot(sid)
     task_id = uuid.uuid4().hex
     base = name.rsplit(".", 1)[0]
     files_data = [(srt_bytes, f"{base}.srt")]
@@ -2164,7 +2603,9 @@ async def start_video(request: Request, response: Response, file: UploadFile = F
     new_task.client_ip = client_ip
     new_task.trial_consumed = trial_consumed
     TASKS[task_id] = new_task
-    asyncio.create_task(translate_batch(task_id, files_data, target_lang, output_format, bilingual in ("1", "true", "on"), engine))
+    _bg = asyncio.create_task(translate_batch(task_id, files_data, target_lang, output_format, bilingual in ("1", "true", "on"), engine))
+    _background_tasks.add(_bg)
+    _bg.add_done_callback(_background_tasks.discard)
     sid_left = await atrials_left(sid)
     ip_left = ip_trials_left(request)
     trials_left = sid_left if sid_left is None else min(sid_left, ip_left)
@@ -2181,11 +2622,13 @@ async def progress(task_id: str, request: Request, sid: Optional[str] = Cookie(N
         last_user_check = 0.0
         trials_cached = None
         while True:
+            if await request.is_disconnected():
+                break
             now = time.time()
             if now - last_ping >= 10.0:
-                yield ": ping\\n\\n"
+                yield ": ping\n\n"
                 last_ping = now
-            if now - last_user_check >= 2.0:
+            if trials_cached is None or now - last_user_check >= 2.0:
                 _sid_left = await atrials_left(sid)
                 _ip_left = ip_trials_left(request)
                 trials_cached = _sid_left if _sid_left is None else min(_sid_left, _ip_left)
@@ -2193,13 +2636,23 @@ async def progress(task_id: str, request: Request, sid: Optional[str] = Cookie(N
             cur = (task.progress, task.total, task.status, task.message, task.error, trials_cached)
             if cur != last_sent:
                 last_sent = cur
-                payload = {"type": "update", "status": task.status, "progress": task.progress, "total": task.total, "message": task.message, "error": task.error, "eta": task.get_eta_smart(), "current_file": _current_file_name(task), "trials_left": trials_cached, "rows_done": task.structured_total or len(task.structured)}
-                yield f"data: {json.dumps(payload, ensure_ascii=False)}\\n\\n"
+                payload = {
+                    "type": "update", "status": task.status, "progress": task.progress,
+                    "total": task.total, "message": task.message, "error": task.error,
+                    "eta": task.get_eta_smart(), "current_file": _current_file_name(task),
+                    "trials_left": trials_cached,
+                    "rows_done": task.structured_total or len(task.structured),
+                }
+                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
             if task.status in ("done", "error"):
                 break
             await asyncio.sleep(0.4)
 
-    return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/preview/{task_id}")
@@ -2301,7 +2754,7 @@ async def download_with_edits(task_id: str, request: Request, sid: Optional[str]
                 times = [max(0, t + time_shift_ms) for t in times]
             new_lines.append({"times": times, "precisions": item.get("precisions", [2] * len(item["times"])), "text": new_text, "original": rows[i]["original"]})
         if task.output_format == "txt":
-            out = "\\n".join((f"{it['original']}\\n{it['text']}" if bilingual else it["text"]) for it in new_lines if it["text"].strip())
+            out = "\n".join((f"{it['original']}\n{it['text']}" if bilingual else it["text"]) for it in new_lines if it["text"].strip())
         else:
             out = compose_lrc(new_lines, bilingual=bilingual)
     else:
@@ -2326,7 +2779,7 @@ async def download_with_edits(task_id: str, request: Request, sid: Optional[str]
             ev.end = _ensure_td(ev.end)
             _ev_to_ms(ev)
         if task.output_format == "txt":
-            out = "\\n".join((f"{rows[i]['original']}\\n{edits.get(str(i), rows[i]['translated'])}" if bilingual else edits.get(str(i), rows[i]["translated"])) for i in range(len(rows)))
+            out = "\n".join((f"{rows[i]['original']}\n{edits.get(str(i), rows[i]['translated'])}" if bilingual else edits.get(str(i), rows[i]["translated"])) for i in range(len(rows)))
         else:
             out = out_subs.to_string(format_=PYSUBS2_FORMATS[ext])
 
@@ -2337,120 +2790,348 @@ async def download_with_edits(task_id: str, request: Request, sid: Optional[str]
     return StreamingResponse(io.BytesIO(out.encode("utf-8")), media_type="application/octet-stream", headers={"Content-Disposition": _cd_header(filename)})
 
 
-@app.post("/create-payment")
-@limiter.limit("5/minute")
-async def create_payment(request: Request, response: Response, email: str = Form(""), phone: str = Form(""), sid: Optional[str] = Cookie(None)):
-    if not PAYMENTS_ENABLED:
-        raise HTTPException(503, "Платежи не настроены")
+async def _extract_payment_contacts(request: Request, email: str, phone: str) -> Tuple[str, str]:
     email = (email or "").strip().lower()
-    phone = (phone or "").strip().replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
-    if not email and not phone:
-        raise HTTPException(400, detail={"message": "Укажите корректный email или телефон — он нужен для фискального чека", "action": "email_required"})
-    if email and not _EMAIL_RE.match(email):
-        raise HTTPException(400, detail={"message": "Некорректный email — нужен для фискального чека", "action": "email_required"})
-    sid = ensure_sid(response, sid)
-    if email:
-        with get_db() as conn:
-            conn.execute("""INSERT INTO users (session_id, email, files_today, day, free_trials_used) VALUES (?, ?, 0, ?, 0) ON CONFLICT(session_id) DO UPDATE SET email = excluded.email""", (sid, email, datetime.now().date().isoformat()))
-        _invalidate_user(sid)
-    if await ais_unlimited(sid):
-        raise HTTPException(400, "Подписка уже есть")
-    if await ahas_active_payment(sid):
-        raise HTTPException(429, "Незавершённый платёж")
-    async with _payment_lock_obj:
-        now = time.time()
-        if _payment_locks.get(sid, 0) > now:
-            raise HTTPException(429, "Подождите")
-        _payment_locks[sid] = now + _PAYMENT_LOCK_TTL
+    phone = (phone or "").strip()
+    ctype = request.headers.get("content-type", "").lower()
+    body = {}
+    if "application/json" in ctype:
         try:
-            idempotence_key = f"{sid}:{datetime.now().date().isoformat()}"
-            customer = {}
-            if email:
-                customer["email"] = email
-            if phone:
-                customer["phone"] = phone
+            parsed = await request.json()
+            if isinstance(parsed, dict):
+                body = parsed
+        except Exception:
+            body = {}
+    if not email and not phone and ("form" in ctype or "multipart" in ctype):
+        try:
+            form = await request.form()
+            body = dict(form)
+        except Exception:
+            body = {}
+    query = request.query_params
+    email = email or str(
+        body.get("email") or body.get("customer_email") or body.get("user_email") or body.get("contact_email") or body.get("email_address")
+        or query.get("email") or query.get("customer_email") or ""
+    ).strip().lower()
+    phone = phone or str(
+        body.get("phone") or body.get("customer_phone") or body.get("phone_number") or body.get("tel")
+        or query.get("phone") or ""
+    ).strip()
+    return email, phone
+
+
+def _normalize_phone(raw: str) -> str:
+    raw = (raw or "").strip()
+    if not raw:
+        return ""
+    digits = re.sub(r"\D", "", raw)
+    if not digits:
+        return ""
+    if len(digits) == 11 and digits.startswith("8"):
+        digits = "7" + digits[1:]
+    elif len(digits) == 10:
+        digits = "7" + digits
+    normalized = "+" + digits
+    return normalized if re.fullmatch(r"\+[1-9]\d{7,14}", normalized) else ""
+
+
+def _validate_payment_contacts(email_raw: str, phone_raw: str) -> Tuple[str, str, Optional[str]]:
+    email = (email_raw or "").strip().lower()
+    phone_input = (phone_raw or "").strip()
+    phone = _normalize_phone(phone_input)
+    if email and (len(email) > 254 or not _EMAIL_RE.fullmatch(email) or ".." in email.split("@")[0] or ".." in email.split("@")[-1]):
+        return "", "", "Некорректный email для чека. Проверьте адрес, например name@example.com."
+    if phone_input and not phone:
+        return "", "", "Некорректный телефон. Укажите номер в формате +79991234567 или оставьте поле пустым и заполните email."
+    if not email and not phone:
+        return "", "", "Укажите email или телефон — без контакта ЮKassa не может сформировать фискальный чек."
+    return email, phone, None
+
+
+def _set_payment_cookies(response: Response, sid: str, payment_id: str, request: Optional[Request] = None) -> None:
+    secure = _cookie_secure(request)
+    response.set_cookie("sid", sid, max_age=60 * 60 * 24 * 365, httponly=True, samesite="lax", secure=secure)
+    response.set_cookie("last_payment_id", payment_id, max_age=60 * 60 * 24 * 30, httponly=True, samesite="lax", secure=secure)
+
+
+def _payment_success_json(pid: str, confirmation_url: str, reused: bool = False) -> dict:
+    return {
+        "confirmation_url": confirmation_url,
+        "confirmationUrl": confirmation_url,
+        "payment_url": confirmation_url,
+        "url": confirmation_url,
+        "payment_id": pid,
+        "status": "pending",
+        "reused": reused,
+    }
+
+
+def _build_yookassa_payload(sid: str, email: str, phone: str, base_url: str) -> dict:
+    # Re-check immediately before Payment.create: empty receipt must never reach SDK.
+    if YOOKASSA_RECEIPT and not email and not phone:
+        raise ValueError("Both email and phone values are empty in receipt: contact validation failed")
+    payload = {
+        "amount": {"value": PRICE_RUB, "currency": "RUB"},
+        "confirmation": {"type": "redirect", "return_url": f"{base_url}/payment-success"},
+        "capture": True,
+        "description": f"Подписка на {UNLIMITED_DAYS} дней"[:128],
+        "metadata": {"session_id": sid},
+    }
+    if YOOKASSA_RECEIPT:
+        customer = {}
+        if email:
+            customer["email"] = email
+        if phone:
+            customer["phone"] = phone
+        item = {
+            "description": f"Подписка на сервис на {UNLIMITED_DAYS} дней"[:128],
+            "quantity": "1.00",
+            "amount": {"value": PRICE_RUB, "currency": "RUB"},
+            "vat_code": YOOKASSA_VAT_CODE,
+            "payment_mode": YOOKASSA_PAYMENT_MODE,
+            "payment_subject": YOOKASSA_PAYMENT_SUBJECT,
+        }
+        receipt = {"customer": customer, "items": [item]}
+        if YOOKASSA_TAX_SYSTEM_CODE:
             try:
-                payment = await asyncio.to_thread(Payment.create, {"amount": {"value": PRICE_RUB, "currency": "RUB"}, "confirmation": {"type": "redirect", "return_url": f"{BASE_URL}/payment-success"}, "capture": True, "description": f"Подписка на {UNLIMITED_DAYS} дней", "metadata": {"session_id": sid}, "receipt": {"customer": customer, "items": [{"description": "Подписка", "quantity": "1.00", "amount": {"value": PRICE_RUB, "currency": "RUB"}, "vat_code": 1}]}}, idempotence_key)
-            except ValueError as e:
-                # ЮKassa не приняла чек (пустой email/phone и т.п.) — отдаём внятную ошибку, а не 500 в лог
-                raise HTTPException(400, detail={"message": f"ЮKassa не приняла платёж: {e}", "action": "email_required"})
-            await asyncio.to_thread(_insert_payment_row, payment.id, sid, payment.status)
-            return {"confirmation_url": payment.confirmation.confirmation_url, "payment_id": payment.id}
-        finally:
-            _payment_locks.pop(sid, None)
+                receipt["tax_system_code"] = int(YOOKASSA_TAX_SYSTEM_CODE)
+            except ValueError:
+                log.warning("Ignoring non-integer YOOKASSA_TAX_SYSTEM_CODE")
+        payload["receipt"] = receipt
+    return payload
+
+
+@app.post("/create-payment")
+@limiter.limit("8/minute")
+async def create_payment(
+    request: Request,
+    response: Response,
+    email: str = Form(""),
+    phone: str = Form(""),
+    sid: Optional[str] = Cookie(None),
+):
+    if not PAYMENTS_ENABLED:
+        raise HTTPException(503, detail={"message": "Платежи не настроены: добавьте YOOKASSA_SHOP_ID и YOOKASSA_SECRET_KEY в раздел «Переменные» Amvera и перезапустите приложение.", "action": "config"})
+
+    email_raw, phone_raw = await _extract_payment_contacts(request, email, phone)
+    email_clean, phone_clean, contact_error = _validate_payment_contacts(email_raw, phone_raw)
+    if contact_error:
+        log.info("create-payment rejected contact: email_set=%s phone_set=%s reason=%s", bool(email_raw), bool(phone_raw), contact_error)
+        raise HTTPException(400, detail={"message": contact_error, "action": "email_required"})
+
+    sid = ensure_sid(response, sid, request)
+    if email_clean:
+        await asyncio.to_thread(_save_user_email, sid, email_clean)
+    if await ais_unlimited(sid):
+        raise HTTPException(400, detail={"message": "Подписка уже активна — повторная оплата не нужна.", "action": "already_paid"})
+
+    now = time.time()
+    async with _payment_lock_obj:
+        if _payment_locks.get(sid, 0) > now:
+            raise HTTPException(429, detail={"message": "Платёж уже создаётся. Подождите несколько секунд и нажмите кнопку ещё раз.", "action": "retry_later"})
+        _payment_locks[sid] = now + _PAYMENT_LOCK_TTL
+
+    try:
+        # Never trap a user behind an unfinished payment: verify and reuse a live link or cancel stale local state.
+        pending_rows = await asyncio.to_thread(_pending_payment_rows, sid, 5)
+        for row in pending_rows:
+            pid = row["payment_id"]
+            real = await _verify_payment(pid)
+            if real is None:
+                # Do not create duplicates while YooKassa status is unreachable.
+                raise HTTPException(503, detail={"message": "Не удалось проверить предыдущий незавершённый платёж в ЮKassa. Повторите через 30 секунд — старый платёж не будет дублирован.", "action": "retry_later"})
+            state = getattr(real, "status", "")
+            if state == "succeeded":
+                ok, _ = _validate_paid_payment(real)
+                if ok:
+                    target_sid = _payment_metadata_sid(real) or row["session_id"]
+                    await aactivate_unlimited(target_sid)
+                    await asyncio.to_thread(_update_payment_status, pid, "succeeded")
+                    _set_payment_cookies(response, target_sid, pid, request)
+                    raise HTTPException(400, detail={"message": "Оплата уже прошла — подписка активирована. Страница обновится автоматически.", "action": "already_paid"})
+            elif state == "pending":
+                confirmation_url = getattr(getattr(real, "confirmation", None), "confirmation_url", None) or row.get("confirmation_url")
+                if confirmation_url:
+                    await asyncio.to_thread(_insert_payment_row, pid, sid, "pending", confirmation_url, email_clean)
+                    _set_payment_cookies(response, sid, pid, request)
+                    log.info("Reusing pending payment %s for session %s", pid, sid)
+                    return _payment_success_json(pid, confirmation_url, reused=True)
+            else:
+                await asyncio.to_thread(_update_payment_status, pid, state or "canceled")
+
+        base_url = _public_base_url(request)
+        payload = _build_yookassa_payload(sid, email_clean, phone_clean, base_url)
+        idempotence_key = f"sub-{uuid.uuid4().hex}"
+        log.info(
+            "create-payment: session=%s email_set=%s phone_set=%s receipt=%s return_base=%s",
+            sid, bool(email_clean), bool(phone_clean), YOOKASSA_RECEIPT, base_url,
+        )
+        try:
+            payment = await asyncio.wait_for(
+                asyncio.to_thread(Payment.create, payload, idempotence_key),
+                timeout=45.0,
+            )
+        except asyncio.TimeoutError as exc:
+            log.error("Payment.create timed out after 45s for session %s", sid)
+            raise HTTPException(502, detail={"message": "ЮKassa не ответила за 45 секунд. Подождите минуту перед повтором — платёж не списывается автоматически.", "action": "retry_later"})
+        except HTTPException:
+            raise
+        except Exception as exc:
+            status_code, message, action = _yookassa_error_info(exc)
+            log.exception("Payment.create failed for session %s (http=%s): %s", sid, status_code, message)
+            raise HTTPException(status_code, detail={"message": message, "action": action})
+
+        confirmation_url = getattr(getattr(payment, "confirmation", None), "confirmation_url", None)
+        if not getattr(payment, "id", None) or not confirmation_url:
+            raise HTTPException(502, detail={"message": "ЮKassa вернула ответ без ссылки на оплату. Проверьте логи приложения.", "action": "config"})
+
+        await asyncio.to_thread(_insert_payment_row, payment.id, sid, payment.status or "pending", confirmation_url, email_clean)
+        _set_payment_cookies(response, sid, payment.id, request)
+        log.info("Payment created: id=%s status=%s session=%s", payment.id, payment.status, sid)
+        return _payment_success_json(payment.id, confirmation_url, reused=False)
+    finally:
+        _payment_locks.pop(sid, None)
+
+
+async def _handle_yookassa_webhook(token: Optional[str], request: Request) -> dict:
+    if not PAYMENTS_ENABLED:
+        raise HTTPException(503, detail="Payments not configured")
+    if YOOKASSA_IP_CHECK and not _check_yookassa_ip(request):
+        log.warning("Webhook rejected by IP check; peer=%s resolved=%s", request.client.host if request.client else None, _resolve_client_ip(request))
+        raise HTTPException(403, detail="IP not allowed")
+    if YOOKASSA_WEBHOOK_SECRET:
+        provided = token or request.query_params.get("token") or request.headers.get("x-webhook-token") or ""
+        if not compare_digest(provided, YOOKASSA_WEBHOOK_SECRET):
+            raise HTTPException(403, detail="Invalid webhook token")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, detail="Invalid JSON")
+    if not isinstance(body, dict):
+        raise HTTPException(400, detail="Invalid payload")
+
+    event = body.get("event")
+    obj = body.get("object") if isinstance(body.get("object"), dict) else {}
+    if event not in ("payment.succeeded", "payment.canceled"):
+        return {"status": "ignored"}
+
+    pid = str(obj.get("id") or "").strip()
+    if not pid or len(pid) > 128:
+        raise HTTPException(400, detail="Payment id missing")
+
+    real = await _verify_payment(pid)
+    if real is None:
+        # Non-200 asks YooKassa to retry instead of silently losing a paid subscription.
+        raise HTTPException(503, detail="Cannot verify payment with YooKassa right now")
+
+    if event == "payment.canceled" or getattr(real, "status", None) == "canceled":
+        meta_sid = _payment_metadata_sid(real) or str(obj.get("metadata", {}).get("session_id", "")) if isinstance(obj.get("metadata"), dict) else _payment_metadata_sid(real)
+        row = await asyncio.to_thread(_fetch_payment_row, pid)
+        if meta_sid:
+            await asyncio.to_thread(_insert_payment_row, pid, row["session_id"] if row else meta_sid, "canceled")
+        await asyncio.to_thread(_update_payment_status, pid, "canceled")
+        return {"status": "ok"}
+
+    if event != "payment.succeeded":
+        return {"status": "ignored"}
+
+    ok, reason = _validate_paid_payment(real)
+    if not ok:
+        log.error("Webhook payment validation failed for %s: %s", pid, reason)
+        raise HTTPException(400, detail=reason)
+
+    row = await asyncio.to_thread(_fetch_payment_row, pid)
+    meta_sid = _payment_metadata_sid(real)
+    sid = meta_sid or (row["session_id"] if row else "")
+    if not _valid_session_id(sid):
+        log.error("Webhook payment %s has invalid/missing session_id metadata: %r", pid, meta_sid)
+        raise HTTPException(400, detail="session_id metadata missing")
+    if meta_sid and row and meta_sid != row["session_id"]:
+        log.error("Webhook metadata mismatch for %s: metadata=%s db=%s", pid, meta_sid, row["session_id"])
+        raise HTTPException(400, detail="Metadata mismatch")
+
+    await aactivate_unlimited(sid)
+    await asyncio.to_thread(_update_payment_status, pid, "succeeded")
+    log.info("Webhook confirmed payment %s for session %s", pid, sid)
+    return {"status": "ok"}
+
+
+@app.post("/yookassa-webhook")
+async def yookassa_webhook_root(request: Request):
+    return await _handle_yookassa_webhook(None, request)
 
 
 @app.post("/yookassa-webhook/{token}")
 async def yookassa_webhook(token: str, request: Request):
-    if not PAYMENTS_ENABLED:
-        raise HTTPException(503)
-    if not _check_yookassa_ip(request):
-        raise HTTPException(403, "IP not allowed")
-    if not YOOKASSA_WEBHOOK_SECRET or not compare_digest(token, YOOKASSA_WEBHOOK_SECRET):
-        raise HTTPException(403, "Invalid token")
-    try:
-        body = await request.json()
-    except Exception:
-        raise HTTPException(400)
-    if body.get("event") != "payment.succeeded":
-        return {"status": "ignored"}
-    pid = body.get("object", {}).get("id")
-    if not pid:
-        return {"status": "ignored"}
-    row = await asyncio.to_thread(_fetch_payment_row, pid)
-    if not row:
-        return {"status": "ignored"}
-    real = await _verify_payment(pid)
-    if not real or real.status != "succeeded":
-        return {"status": "not-succeeded"}
-    real_amount = getattr(getattr(real, "amount", None), "value", None)
-    real_currency = getattr(getattr(real, "amount", None), "currency", None)
-    if real_amount is None:
-        raise HTTPException(400, "No amount")
-    try:
-        if Decimal(str(real_amount)) != Decimal(PRICE_RUB):
-            raise HTTPException(400, "Amount mismatch")
-    except (InvalidOperation, ValueError):
-        raise HTTPException(400, "Amount error")
-    if real_currency != "RUB":
-        raise HTTPException(400, "Currency mismatch")
-    meta_sid = (real.metadata or {}).get("session_id") if hasattr(real, "metadata") else None
-    if meta_sid and meta_sid != row["session_id"]:
-        raise HTTPException(400, "Metadata mismatch")
-    await aactivate_unlimited(row["session_id"])
-    await asyncio.to_thread(_mark_payment_succeeded, pid)
-    return {"status": "ok"}
+    return await _handle_yookassa_webhook(token, request)
 
 
 @app.post("/recover-access")
-async def recover_access(response: Response, email: str = Form(...)):
+@limiter.limit("5/minute")
+async def recover_access(request: Request, response: Response, email: str = Form(...)):
     email_clean = email.strip().lower()
+    if len(email_clean) > 254 or not _EMAIL_RE.fullmatch(email_clean):
+        raise HTTPException(400, detail={"message": "Некорректный email", "action": "email_required"})
     row = await asyncio.to_thread(_find_session_by_email, email_clean)
     if row:
-        response.set_cookie("sid", row["session_id"], max_age=60 * 60 * 24 * 365, httponly=True, samesite="lax", secure=IS_HTTPS)
+        response.set_cookie("sid", row["session_id"], max_age=60 * 60 * 24 * 365, httponly=True, samesite="lax", secure=_cookie_secure(request))
         _invalidate_user(row["session_id"])
         return {"status": "ok", "message": "Доступ восстановлен!"}
-    raise HTTPException(404, "Подписка не найдена")
+    raise HTTPException(404, detail={"message": "Активная подписка с таким email не найдена.", "action": "not_found"})
 
 
 @app.get("/payment-success", response_class=HTMLResponse)
 async def payment_success(request: Request, response: Response, sid: Optional[str] = Cookie(None)):
-    sid = ensure_sid(response, sid)
-    if PAYMENTS_ENABLED and not await ais_unlimited(sid):
-        for pid in await asyncio.to_thread(_pending_payment_ids, sid):
+    current_sid = ensure_sid(response, sid, request)
+    payment_status = None
+    if PAYMENTS_ENABLED:
+        candidates: List[str] = []
+        for candidate in [request.query_params.get("payment_id", ""), request.cookies.get("last_payment_id", "")]:
+            candidate = (candidate or "").strip()
+            if candidate and candidate not in candidates:
+                candidates.append(candidate)
+        for candidate in await asyncio.to_thread(_recent_payment_ids, current_sid, 8):
+            if candidate not in candidates:
+                candidates.append(candidate)
+
+        for pid in candidates[:10]:
             real = await _verify_payment(pid)
-            if real and real.status == "succeeded":
-                amt = getattr(getattr(real, "amount", None), "value", None)
-                if amt:
-                    try:
-                        if Decimal(str(amt)) == Decimal(PRICE_RUB):
-                            activate_unlimited(sid)
-                            break
-                    except (InvalidOperation, ValueError):
-                        pass
-    return templates.TemplateResponse("success.html", {"request": request, "unlimited": await ais_unlimited(sid)})
+            if not real:
+                continue
+            state = getattr(real, "status", None)
+            if state in ("canceled", "succeeded"):
+                payment_status = state
+                await asyncio.to_thread(_update_payment_status, pid, state)
+            ok, _ = _validate_paid_payment(real) if state == "succeeded" else (False, "")
+            if not ok:
+                continue
+            row = await asyncio.to_thread(_fetch_payment_row, pid)
+            target_sid = _payment_metadata_sid(real) or (row["session_id"] if row else "")
+            if _valid_session_id(target_sid):
+                await aactivate_unlimited(target_sid)
+                await asyncio.to_thread(_update_payment_status, pid, "succeeded")
+                _set_payment_cookies(response, target_sid, pid, request)
+                current_sid = target_sid
+                payment_status = "succeeded"
+                break
+
+    unlimited = await ais_unlimited(current_sid)
+    return _render("success.html", request, {
+        "unlimited": unlimited,
+        "payment_status": payment_status or ("active" if unlimited else "pending"),
+    })
 
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=False)
+
+    uvicorn.run(
+        app,
+        host="0.0.0.0",
+        port=_int_env("APP_PORT", 8000, 1, 65535),
+        reload=False,
+        workers=1,
+        proxy_headers=True,
+        forwarded_allow_ips=_clean_env("FORWARDED_ALLOW_IPS", "127.0.0.1"),
+        timeout_keep_alive=65,
+    )
