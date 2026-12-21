@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Переводчик субтитров — SRT, ASS, VTT, LRC{% endblock %}
+{% block header %}{% endblock %}
 
 {% block content %}
 
@@ -54,7 +55,7 @@
   .qc-meta { display: flex; justify-content: space-between; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); margin-bottom: 6px; flex-wrap: wrap; }
   .qc-num { font-weight: 700; color: var(--text); }
   .qc-orig { font-size: 13px; color: var(--muted); line-height: 1.45; margin-bottom: 8px; white-space: pre-wrap; word-break: break-word; }
-  .qc-edit { width: 100%; min-height: 64px; padding: 10px 12px; font-size: 16px; line-height: 1.45; border: 1px solid var(--border); border-radius: 10px; background: #fff; color: var(--text); font-family: inherit; resize: vertical; margin: 0; }
+  .qc-edit { width: 100%; min-height: 64px; padding: 10px 12px; font-size: 16px; line-height: 1.45; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); font-family: inherit; resize: vertical; margin: 0; }
   .qc-flags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
   .qc-flag { font-size: 11px; padding: 2px 7px; border-radius: 999px; font-weight: 600; background: #eef2ff; color: #4338ca; }
   .qc-flag.fast { background: #fee2e2; color: #b91c1c; }
@@ -67,7 +68,7 @@
   .qc-warn { font-size: 11px; color: #b45309; margin-top: 6px; }
   .qc-pager { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 12px 0 4px; font-size: 13px; color: var(--muted); }
   .qc-pager button { width: auto; margin: 0; padding: 8px 14px; font-size: 13px; border-radius: 10px; }
-  .qc-actions { position: sticky; bottom: 8px; z-index: 5; display: flex; gap: 8px; flex-wrap: wrap; background: rgba(255,255,255,0.94); padding: 10px; border: 1px solid var(--border); border-radius: 14px; margin-top: 12px; backdrop-filter: blur(6px); }
+  .qc-actions { position: sticky; bottom: 8px; z-index: 5; display: flex; gap: 8px; flex-wrap: wrap; background: var(--card); padding: 10px; border: 1px solid var(--border); border-radius: 14px; margin-top: 12px; backdrop-filter: blur(6px); }
   .qc-actions button { flex: 1 1 140px; width: auto; margin: 0; }
   .qc-top-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
   .qc-top-actions button { width: auto; margin: 0; padding: 8px 12px; font-size: 12px; }
@@ -327,7 +328,6 @@
     if (n > 0) {
       counter.classList.toggle('low-trials', n === 1);
       if (strong) strong.textContent = `${n} из ${FREE_TRIALS_TOTAL}`;
-      if (btn) { btn.disabled = false; btn.textContent = 'Перевести'; }
     } else {
       counter.innerHTML = '<strong>Бесплатные попытки исчерпаны.</strong> Оформите подписку в блоке «Услуги и цены» выше.';
       if (btn) { btn.disabled = true; btn.textContent = 'Оформите подписку'; }
