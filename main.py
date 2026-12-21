@@ -449,11 +449,18 @@ def activate_unlimited(session_id: str):
     log.info("Unlimited activated for %s", session_id)
 
 
-def _has_active_payment(session_id: str) -> bool:
-    cutoff = (datetime.now() - timedelta(minutes=5)).isoformat()
+def _pending_payment_recent(session_id: str) -> Optional[str]:
+    """ID самого свежего pending-платежа за последние 15 минут (сравнение целиком в SQLite, без Python-часов)."""
     with get_db() as conn:
-        row = conn.execute("SELECT 1 FROM payments WHERE session_id = ? AND created_at > ? AND status = 'pending' LIMIT 1", (session_id, cutoff)).fetchone()
-        return row is not None
+        row = conn.execute(
+            "SELECT payment_id FROM payments WHERE session_id = ? AND status = 'pending' AND created_at > datetime('now', '-15 minutes') ORDER BY created_at DESC LIMIT 1",
+            (session_id,),
+        ).fetchone()
+    return row["payment_id"] if row else None
+
+
+def _has_active_payment(session_id: str) -> bool:
+    return _pending_payment_recent(session_id) is not None
 
 
 async def aget_user(session_id: Optional[str]) -> Optional[dict]:
@@ -1931,7 +1938,10 @@ def _check_yookassa_ip(request) -> bool:
 
 def _insert_payment_row(payment_id: str, session_id: str, status: str) -> None:
     with get_db() as conn:
-        conn.execute("INSERT OR IGNORE INTO payments (payment_id, session_id, status, amount) VALUES (?, ?, ?, ?)", (payment_id, session_id, status, PRICE_RUB))
+        conn.execute(
+            "INSERT OR IGNORE INTO payments (payment_id, session_id, status, amount, created_at) VALUES (?, ?, ?, ?, datetime('now'))",
+            (payment_id, session_id, status, PRICE_RUB),
+        )
 
 
 def _fetch_payment_row(pid: str):
@@ -2533,6 +2543,29 @@ async def diag_yookassa(token: str = ""):
     return res
 
 
+@app.get("/diag/payments", include_in_schema=False)
+async def diag_payments(token: str = ""):
+    if not YOOKASSA_WEBHOOK_SECRET:
+        raise HTTPException(503, detail="YOOKASSA_WEBHOOK_SECRET is not set in env")
+    if not compare_digest(token, YOOKASSA_WEBHOOK_SECRET):
+        raise HTTPException(403, detail="bad token")
+
+    def _rows():
+        with get_db() as conn:
+            cur = conn.execute(
+                "SELECT payment_id, session_id, status, amount, created_at, updated_at FROM payments ORDER BY rowid DESC LIMIT 10"
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    rows = await asyncio.to_thread(_rows)
+    return {
+        "count": len(rows),
+        "pending_total": sum(1 for r in rows if (r.get("status") or "") == "pending"),
+        "rows": rows,
+        "server_time_utc": datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
 @app.post("/create-payment")
 @limiter.limit("5/minute")
 async def create_payment(request: Request, response: Response, email: str = Form(""), sid: Optional[str] = Cookie(None)):
@@ -2548,8 +2581,16 @@ async def create_payment(request: Request, response: Response, email: str = Form
     _invalidate_user(sid)
     if await ais_unlimited(sid):
         raise HTTPException(400, "Подписка уже есть")
-    if await ahas_active_payment(sid):
-        raise HTTPException(429, "Незавершённый платёж")
+    existing_pid = await asyncio.to_thread(_pending_payment_recent, sid)
+    if existing_pid:
+        try:
+            old = await _verify_payment(existing_pid)
+            old_url = getattr(getattr(old, "confirmation", None), "confirmation_url", None)
+        except Exception:
+            old_url = None
+        if old_url and getattr(old, "status", None) == "pending":
+            log.info("Reusing pending payment %s for %s", existing_pid, sid)
+            return {"confirmation_url": old_url, "payment_id": existing_pid, "reused": True}
     async with _payment_lock_obj:
         now = time.time()
         if _payment_locks.get(sid, 0) > now:
