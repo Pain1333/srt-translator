@@ -148,7 +148,7 @@ def _yc_model_uri() -> str:
 
 CLOUDRU_BASE_URL = _clean_env("CLOUDRU_BASE_URL", "https://foundation-models.api.cloud.ru/v1").rstrip("/")
 CLOUDRU_API_KEY = _clean_env("CLOUDRU_API_KEY")
-GIGACHAT_MODEL = _clean_env("GIGACHAT_MODEL", "GigaChat/GigaChat-4-708B-A41")
+GIGACHAT_MODEL = _clean_env("GIGACHAT_MODEL", "GigaChat/GigaChat-2-Pro")
 GIGACHAT_CONTEXT = int(_clean_env("GIGACHAT_CONTEXT", "3"))
 GIGACHAT_SORT = _clean_env("GIGACHAT_SORT", "price")
 
@@ -184,7 +184,7 @@ MAX_CONTENT_LENGTH = MAX_TOTAL_SIZE + 5 * 1024 * 1024
 MAX_EDITS_SIZE = 2 * 1024 * 1024
 ZIP_MAX_SIZE = 50 * 1024 * 1024
 MAX_VIDEO_SIZE = 100 * 1024 * 1024
-TASK_TTL = 180
+TASK_TTL = 300
 MAX_TASKS = 5
 MAX_CONCURRENT_TASKS_GLOBAL = 3
 MAX_INPUT_LINES = 3000
@@ -284,7 +284,6 @@ _breaker_hybrid = CircuitBreaker(threshold=10, cooldown=60)
 
 
 def is_already_target(text: str, target_lang: str) -> bool:
-    """True, если строка уже на целевом языке (чистая кириллица при ru / латиница при en)."""
     if not text.strip():
         return True
     has_lat = bool(re.search(r"[A-Za-z]", text))
@@ -316,7 +315,6 @@ async def _probe_gigachat():
         _gigachat_ok = True
         log.info("GigaChat probe OK")
     except Exception as e:
-        # НЕ блокируем кнопки: ошибка обработается при реальном запросе
         _gigachat_ok = True
         log.warning("GigaChat probe failed: %s", e)
 
@@ -543,7 +541,6 @@ def _ip_trials_used_sync(ip: str) -> int:
 
 
 def _try_consume_ip_trial(ip: str) -> bool:
-    # Внутренние адреса (Amvera proxy) не лимитируем
     try:
         addr = ipaddress.ip_address(ip)
         if addr.is_private or addr.is_loopback or addr.is_reserved:
@@ -848,7 +845,7 @@ async def translate_gigachat_batch(texts: List[str], target_lang: str, context: 
         prompt = f"{ctx_block}{glossary_block}\nПереведи на язык «{LANGUAGES.get(target_lang, target_lang)}». Сохраняй стиль.{force} Отвечай строго «1. <текст>».\n\n{numbered}"
         async with _giga_sem:
             try:
-                resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты переводчик субтитров."}, {"role": "user", "content": prompt}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}}), timeout=30.0)
+                resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты переводчик субтитров."}, {"role": "user", "content": prompt}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}}), timeout=20.0)
                 out = _parse_numbered_lines(resp.choices[0].message.content or "", len(_d_uniq))
                 if out is not None:
                     noop = sum(1 for a, b in zip(_d_uniq, out) if a.strip() == b.strip()) / max(1, len(_d_uniq))
@@ -866,7 +863,7 @@ async def translate_gigachat_batch(texts: List[str], target_lang: str, context: 
                 break
             except Exception as e:
                 status = getattr(e, "status_code", None)
-                if status in (401, 402, 403):
+                if status in (401, 402, 403, 404):
                     _mark_gigachat_dead(f"HTTP {status}", 3600)
                     break
                 _breaker_gigachat.record_failure()
@@ -893,7 +890,7 @@ async def translate_gigachat_polish_batch(originals: List[str], base_translation
             break
         async with _giga_sem:
             try:
-                resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты редактор субтитров."}, {"role": "user", "content": prompt}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}}), timeout=20.0)
+                resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты редактор субтитров."}, {"role": "user", "content": prompt}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}}), timeout=15.0)
                 out = _parse_numbered_lines(resp.choices[0].message.content or "", len(base_translations))
                 if out is not None:
                     _breaker_hybrid.record_success()
@@ -903,7 +900,7 @@ async def translate_gigachat_polish_batch(originals: List[str], base_translation
                 break
             except Exception as e:
                 status = getattr(e, "status_code", None)
-                if status in (401, 402, 403):
+                if status in (401, 402, 403, 404):
                     _mark_gigachat_dead(f"polish HTTP {status}", 3600)
                     break
                 _breaker_hybrid.record_failure()
@@ -931,7 +928,7 @@ async def translate_hybrid(text: str, target_lang: str, context: Optional[List[s
     polish = f"Отредактируй перевод субтитра, сделай естественным.{glossary_block}\nОригинал: {text}\nМашинный перевод: {base}"
     async with _giga_sem:
         try:
-            resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты редактор субтитров."}, {"role": "user", "content": polish}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}}), timeout=20.0)
+            resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты редактор субтитров."}, {"role": "user", "content": polish}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}}), timeout=15.0)
             out = (resp.choices[0].message.content or "").strip() or base
             _breaker_hybrid.record_success()
             await acache_set(text, "auto", target_lang, "hybrid", out)
@@ -1286,7 +1283,7 @@ def _fmt_td(td: timedelta):
 
 def _cd_header(filename):
     ascii_name = re.sub(r"[^\w\-.]", "_", filename, flags=re.ASCII) or "file"
-    return f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(filename)}'
+    return 'attachment; filename="{0}"; filename*=UTF-8\'\'{1}'.format(ascii_name, quote(filename))
 
 
 @dataclass
@@ -1359,7 +1356,7 @@ def _cleanup_output(path: str):
 
 def cleanup_tasks():
     now = time.time()
-    for k in [k for k, v in TASKS.items() if now - v.started_at > TASK_TTL]:
+    for k in [k for k, v in TASKS.items() if v.status in ("done", "error") and now - v.started_at > TASK_TTL]:
         _cleanup_output(TASKS[k].output_path)
         TASKS.pop(k, None)
     if len(TASKS) > MAX_TASKS:
@@ -2031,7 +2028,6 @@ async def start(request: Request, response: Response, files: List[UploadFile] = 
         raise HTTPException(503, detail={"message": "GigaChat не настроен", "action": "switch_engine"})
     if engine == "hybrid" and not (yandexgpt_client and cloudru_client):
         raise HTTPException(503, detail={"message": "Гибрид недоступен", "action": "switch_engine"})
-    # Если GigaChat в блоке — переключаем на YandexGPT, чтобы не зависать
     if engine in ("gigachat", "hybrid") and not _gigachat_available():
         log.warning("Engine %s requested, but GigaChat unavailable — using yandexgpt", engine)
         engine = "yandexgpt"
@@ -2094,7 +2090,13 @@ async def start(request: Request, response: Response, files: List[UploadFile] = 
             else:
                 raise HTTPException(403, detail={"message": "Попытки исчерпаны. Платежи недоступны.", "action": "wait"})
 
-    _acquire_task_slot(sid)
+    try:
+        _acquire_task_slot(sid)
+    except HTTPException:
+        if trial_consumed:
+            await asyncio.to_thread(_refund_trial_both, sid, client_ip)
+        raise
+
     task_id = uuid.uuid4().hex
     new_task = Task(sid=sid)
     new_task.status = "preparing"
@@ -2138,11 +2140,7 @@ async def start_video(request: Request, response: Response, file: UploadFile = F
         raise HTTPException(400, detail={"message": "Пустой файл", "action": "replace_file"})
     if len(raw) > MAX_VIDEO_SIZE:
         raise HTTPException(413, detail={"message": f"{name}: больше {MAX_VIDEO_SIZE // (1024*1024)} МБ", "action": "replace_file"})
-    try:
-        from media_processing import video_to_srt
-        srt_bytes, info = await video_to_srt(raw, name, target_lang)
-    except Exception as e:
-        raise HTTPException(400, detail={"message": f"Распознавание: {e}", "action": "replace_file"})
+
     client_ip = _resolve_client_ip(request)
     trial_consumed = False
     if not await ais_unlimited(sid):
@@ -2156,7 +2154,22 @@ async def start_video(request: Request, response: Response, file: UploadFile = F
                 raise HTTPException(403, detail={"message": "Попытки исчерпаны.", "note": "Файл сохранён.", "action": "pay", "payment_url": "/create-payment"})
             else:
                 raise HTTPException(403, detail={"message": "Попытки исчерпаны.", "action": "wait"})
-    _acquire_task_slot(sid)
+
+    try:
+        from media_processing import video_to_srt
+        srt_bytes, info = await video_to_srt(raw, name, target_lang)
+    except Exception as e:
+        if trial_consumed:
+            await asyncio.to_thread(_refund_trial_both, sid, client_ip)
+        raise HTTPException(400, detail={"message": f"Распознавание: {e}", "action": "replace_file"})
+
+    try:
+        _acquire_task_slot(sid)
+    except HTTPException:
+        if trial_consumed:
+            await asyncio.to_thread(_refund_trial_both, sid, client_ip)
+        raise
+
     task_id = uuid.uuid4().hex
     base = name.rsplit(".", 1)[0]
     files_data = [(srt_bytes, f"{base}.srt")]
@@ -2345,15 +2358,16 @@ async def create_payment(request: Request, response: Response, email: str = Form
     if not PAYMENTS_ENABLED:
         raise HTTPException(503, "Платежи не настроены")
     email = (email or "").strip().lower()
-    if not email or "@" not in email:
+    log.info("PAY email received: %r", email)
+    if not email or not _EMAIL_RE.match(email):
         raise HTTPException(400, detail={"message": "Укажите корректный email — он нужен для чека", "action": "email_required"})
     sid = ensure_sid(response, sid)
     with get_db() as conn:
         conn.execute("""INSERT INTO users (session_id, email, files_today, day, free_trials_used) VALUES (?, ?, 0, ?, 0) ON CONFLICT(session_id) DO UPDATE SET email = excluded.email""", (sid, email, datetime.now().date().isoformat()))
     _invalidate_user(sid)
-    if is_unlimited(sid):
+    if await ais_unlimited(sid):
         raise HTTPException(400, "Подписка уже есть")
-    if _has_active_payment(sid):
+    if await ahas_active_payment(sid):
         raise HTTPException(429, "Незавершённый платёж")
     async with _payment_lock_obj:
         now = time.time()
@@ -2363,9 +2377,13 @@ async def create_payment(request: Request, response: Response, email: str = Form
         try:
             idempotence_key = f"{sid}:{datetime.now().date().isoformat()}"
             payment = await asyncio.to_thread(Payment.create, {"amount": {"value": PRICE_RUB, "currency": "RUB"}, "confirmation": {"type": "redirect", "return_url": f"{BASE_URL}/payment-success"}, "capture": True, "description": f"Подписка на {UNLIMITED_DAYS} дней", "metadata": {"session_id": sid}, "receipt": {"customer": {"email": email}, "items": [{"description": "Подписка", "quantity": "1.00", "amount": {"value": PRICE_RUB, "currency": "RUB"}, "vat_code": 1}]}}, idempotence_key)
-            with get_db() as conn:
-                conn.execute("INSERT OR IGNORE INTO payments (payment_id, session_id, status, amount) VALUES (?, ?, ?, ?)", (payment.id, sid, payment.status, PRICE_RUB))
+            await asyncio.to_thread(_insert_payment_row, payment.id, sid, payment.status)
             return {"confirmation_url": payment.confirmation.confirmation_url, "payment_id": payment.id}
+        except HTTPException:
+            raise
+        except Exception as e:
+            log.exception("YooKassa Payment.create failed")
+            raise HTTPException(502, detail={"message": f"Ошибка платёжной системы: {e}"})
         finally:
             _payment_locks.pop(sid, None)
 
