@@ -996,18 +996,31 @@
       return;
     }
     payBtn.disabled = true;
+    payBtn.textContent = 'Создаём платёж…';
     try {
       const fd = new FormData();
       fd.append('email', email);
       const res = await fetch('/create-payment', { method: 'POST', body: fd, credentials: 'same-origin' });
       if (!res.ok) {
         const e = await res.json().catch(() => ({}));
-        const msg = e.detail?.message || (typeof e.detail === 'string' ? e.detail : 'Ошибка');
+        const d = e.detail;
+        let msg;
+        if (d && typeof d === 'object') {
+          msg = [d.message, d.reason && `Причина: ${d.reason}`, d.code && `Код: ${d.code}`, d.parameter && `Поле: ${d.parameter}`].filter(Boolean).join('\n');
+        } else if (typeof d === 'string') {
+          msg = d;
+        } else {
+          msg = e.error || `HTTP ${res.status}`;
+        }
         throw new Error(msg);
       }
       const d = await res.json();
       window.location.href = d.confirmation_url;
-    } catch (err) { alert(err.message); payBtn.disabled = false; }
+    } catch (err) {
+      alert(err.message);
+      payBtn.disabled = false;
+      payBtn.textContent = 'Оплатить подписку — 299 ₽';
+    }
   });
 
   $('videoForm').addEventListener('submit', async (e) => {
