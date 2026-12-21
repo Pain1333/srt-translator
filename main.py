@@ -2375,6 +2375,27 @@ def _build_receipt(email: str) -> dict:
     }
 
 
+YOOKASSA_TIMEOUT = float(_clean_env("YOOKASSA_TIMEOUT", "20"))
+YOOKASSA_ATTEMPTS = max(1, int(_clean_env("YOOKASSA_ATTEMPTS", "3")))
+YOOKASSA_FORCE_IPV4 = _clean_env("YOOKASSA_FORCE_IPV4", "1") == "1"
+
+
+def _yk_client() -> httpx.AsyncClient:
+    """Клиент ЮKassa. По умолчанию форсируем IPv4 — в контейнерах часто нет IPv6-маршрута,
+    и тогда connect к api.yookassa.ru висит до таймаута."""
+    timeout = httpx.Timeout(YOOKASSA_TIMEOUT, connect=min(10.0, YOOKASSA_TIMEOUT))
+    if YOOKASSA_FORCE_IPV4:
+        try:
+            return httpx.AsyncClient(
+                transport=httpx.AsyncHTTPTransport(retries=1, local_address="0.0.0.0"),
+                timeout=timeout,
+                follow_redirects=False,
+            )
+        except TypeError:
+            log.warning("httpx: local_address не поддержан этой версией — IPv4 не форсируем")
+    return httpx.AsyncClient(timeout=timeout, follow_redirects=False)
+
+
 async def _api_create_payment(email: str, sid: str) -> dict:
     payload = {
         "amount": {"value": PRICE_RUB, "currency": "RUB"},
@@ -2385,29 +2406,131 @@ async def _api_create_payment(email: str, sid: str) -> dict:
     }
     if RECEIPT_ENABLED:
         payload["receipt"] = _build_receipt(email)
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        r = await client.post(
-            f"{YOOKASSA_API}/payments",
-            json=payload,
-            auth=(SHOP_ID, SECRET_KEY),
-            headers={"Idempotence-Key": uuid.uuid4().hex},
-        )
-    if r.status_code >= 400:
+    url = f"{YOOKASSA_API}/payments"
+    idem = uuid.uuid4().hex
+    last_err = None
+    for attempt in range(1, YOOKASSA_ATTEMPTS + 1):
         try:
-            body = r.json()
-        except Exception:
-            body = {"description": r.text[:300]}
-        log.error("YooKassa API %s: %s", r.status_code, body)
-        raise HTTPException(502, detail={
-            "message": "Платёжная система отклонила запрос",
-            "reason": body.get("description") or body.get("error_description") or r.text[:200],
-            "code": body.get("code"),
-            "parameter": body.get("parameter"),
-            "http": r.status_code,
-        })
-    data = r.json()
-    log.info("YooKassa created %s status=%s", data.get("id"), data.get("status"))
-    return data
+            async with _yk_client() as client:
+                r = await client.post(
+                    url,
+                    json=payload,
+                    auth=(SHOP_ID, SECRET_KEY),
+                    headers={"Idempotence-Key": idem},
+                )
+        except (httpx.ConnectTimeout, httpx.ConnectError, httpx.ReadTimeout,
+                httpx.WriteTimeout, httpx.PoolTimeout) as e:
+            last_err = e
+            log.warning("YooKassa network attempt %d/%d: %r", attempt, YOOKASSA_ATTEMPTS, e)
+            if attempt < YOOKASSA_ATTEMPTS:
+                await asyncio.sleep(1.5 * attempt)
+            continue
+        if r.status_code >= 500:
+            last_err = f"HTTP {r.status_code}"
+            log.warning("YooKassa server %s attempt %d/%d", r.status_code, attempt, YOOKASSA_ATTEMPTS)
+            if attempt < YOOKASSA_ATTEMPTS:
+                await asyncio.sleep(1.5 * attempt)
+            continue
+        if r.status_code >= 400:
+            try:
+                body = r.json()
+            except Exception:
+                body = {"description": r.text[:300]}
+            log.error("YooKassa API %s: %s", r.status_code, body)
+            raise HTTPException(502, detail={
+                "message": "Платёжная система отклонила запрос",
+                "reason": body.get("description") or body.get("error_description") or r.text[:200],
+                "code": body.get("code"),
+                "parameter": body.get("parameter"),
+                "http": r.status_code,
+            })
+        data = r.json()
+        log.info("YooKassa created %s status=%s", data.get("id"), data.get("status"))
+        return data
+    log.error("YooKassa unreachable after %d attempts: %r", YOOKASSA_ATTEMPTS, last_err)
+    raise HTTPException(503, detail={
+        "message": "Нет связи с ЮKassa — попробуйте через минуту",
+        "reason": str(last_err)[:200],
+        "action": "retry",
+    })
+
+
+@app.get("/diag/version", include_in_schema=False)
+async def diag_version():
+    try:
+        with open(__file__, encoding="utf-8") as _f:
+            _lines = sum(1 for _ in _f)
+    except Exception:
+        _lines = 0
+    return {
+        "ok": True,
+        "build": "diag-v2",
+        "file_lines": _lines,
+        "features": {
+            "api_create_payment": True,
+            "diag_yookassa": True,
+            "diag_version": True,
+            "yookassa_attempts": YOOKASSA_ATTEMPTS,
+        },
+        "base_url": BASE_URL,
+        "payments_enabled": PAYMENTS_ENABLED,
+        "webhook_secret_set": bool(YOOKASSA_WEBHOOK_SECRET),
+    }
+
+
+@app.get("/diag/yookassa", include_in_schema=False)
+async def diag_yookassa(token: str = ""):
+    if not YOOKASSA_WEBHOOK_SECRET:
+        raise HTTPException(503, detail="YOOKASSA_WEBHOOK_SECRET is not set in env")
+    if not token or not compare_digest(token, YOOKASSA_WEBHOOK_SECRET):
+        raise HTTPException(403, detail="bad token")
+    import socket as _socket
+    host = "api.yookassa.ru"
+    res = {
+        "host": host,
+        "base_url": BASE_URL,
+        "force_ipv4": YOOKASSA_FORCE_IPV4,
+        "timeout": YOOKASSA_TIMEOUT,
+        "shop_id_set": bool(SHOP_ID),
+        "secret_set": bool(SECRET_KEY),
+        "proxy_env": {k: bool(os.getenv(k)) for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")},
+    }
+    try:
+        infos = await asyncio.to_thread(_socket.getaddrinfo, host, 443, _socket.AF_UNSPEC, _socket.SOCK_STREAM)
+        ips = sorted({i[4][0] for i in infos})
+        res["dns"] = ips
+    except Exception as e:
+        res["dns_error"] = repr(e)[:200]
+        return res
+
+    async def _tcp(ip: str) -> dict:
+        t0 = time.time()
+        fam = _socket.AF_INET6 if ":" in ip else _socket.AF_INET
+        try:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(ip, 443, family=fam), timeout=8.0
+            )
+            writer.close()
+            with contextlib.suppress(Exception):
+                await writer.wait_closed()
+            return {"ip": ip, "ok": True, "ms": int((time.time() - t0) * 1000)}
+        except Exception as e:
+            return {"ip": ip, "ok": False, "err": repr(e)[:120], "ms": int((time.time() - t0) * 1000)}
+
+    res["tcp"] = await asyncio.gather(*[_tcp(ip) for ip in ips])
+    try:
+        t0 = time.time()
+        async with _yk_client() as client:
+            r = await client.get(f"{YOOKASSA_API}/me", auth=(SHOP_ID, SECRET_KEY))
+        res["api"] = {
+            "status": r.status_code,
+            "ms": int((time.time() - t0) * 1000),
+            "body": r.text[:300],
+        }
+    except Exception as e:
+        res["api_error"] = repr(e)[:200]
+        res["api_ms"] = int((time.time() - t0) * 1000)
+    return res
 
 
 @app.post("/create-payment")
