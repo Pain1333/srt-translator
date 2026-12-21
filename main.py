@@ -2352,6 +2352,64 @@ async def download_with_edits(task_id: str, request: Request, sid: Optional[str]
     return StreamingResponse(io.BytesIO(out.encode("utf-8")), media_type="application/octet-stream", headers={"Content-Disposition": _cd_header(filename)})
 
 
+# === ЮKassa: создание платежа напрямую через API (обходит локальную валидацию SDK) ===
+YOOKASSA_API = _clean_env("YOOKASSA_API", "https://api.yookassa.ru/v3").rstrip("/")
+RECEIPT_ENABLED = _clean_env("RECEIPT_ENABLED", "1") == "1"
+VAT_CODE = int(_clean_env("VAT_CODE", "1"))          # 1=без НДС, 2=0%, 3=10%, 4=20%
+PAYMENT_SUBJECT = _clean_env("PAYMENT_SUBJECT", "service")
+PAYMENT_MODE = _clean_env("PAYMENT_MODE", "full_payment")
+PAYMENT_DESCRIPTION = f"Подписка «Безлимит» на {UNLIMITED_DAYS} дней"
+
+
+def _build_receipt(email: str) -> dict:
+    return {
+        "customer": {"email": email},
+        "items": [{
+            "description": PAYMENT_DESCRIPTION,
+            "quantity": "1.00",
+            "amount": {"value": PRICE_RUB, "currency": "RUB"},
+            "vat_code": VAT_CODE,
+            "payment_subject": PAYMENT_SUBJECT,
+            "payment_mode": PAYMENT_MODE,
+        }],
+    }
+
+
+async def _api_create_payment(email: str, sid: str) -> dict:
+    payload = {
+        "amount": {"value": PRICE_RUB, "currency": "RUB"},
+        "confirmation": {"type": "redirect", "return_url": f"{BASE_URL}/payment-success"},
+        "capture": True,
+        "description": PAYMENT_DESCRIPTION,
+        "metadata": {"session_id": sid},
+    }
+    if RECEIPT_ENABLED:
+        payload["receipt"] = _build_receipt(email)
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        r = await client.post(
+            f"{YOOKASSA_API}/payments",
+            json=payload,
+            auth=(SHOP_ID, SECRET_KEY),
+            headers={"Idempotence-Key": uuid.uuid4().hex},
+        )
+    if r.status_code >= 400:
+        try:
+            body = r.json()
+        except Exception:
+            body = {"description": r.text[:300]}
+        log.error("YooKassa API %s: %s", r.status_code, body)
+        raise HTTPException(502, detail={
+            "message": "Платёжная система отклонила запрос",
+            "reason": body.get("description") or body.get("error_description") or r.text[:200],
+            "code": body.get("code"),
+            "parameter": body.get("parameter"),
+            "http": r.status_code,
+        })
+    data = r.json()
+    log.info("YooKassa created %s status=%s", data.get("id"), data.get("status"))
+    return data
+
+
 @app.post("/create-payment")
 @limiter.limit("5/minute")
 async def create_payment(request: Request, response: Response, email: str = Form(""), sid: Optional[str] = Cookie(None)):
@@ -2375,15 +2433,13 @@ async def create_payment(request: Request, response: Response, email: str = Form
             raise HTTPException(429, "Подождите")
         _payment_locks[sid] = now + _PAYMENT_LOCK_TTL
         try:
-            idempotence_key = f"{sid}:{datetime.now().date().isoformat()}"
-            payment = await asyncio.to_thread(Payment.create, {"amount": {"value": PRICE_RUB, "currency": "RUB"}, "confirmation": {"type": "redirect", "return_url": f"{BASE_URL}/payment-success"}, "capture": True, "description": f"Подписка на {UNLIMITED_DAYS} дней", "metadata": {"session_id": sid}, "receipt": {"customer": {"email": email}, "items": [{"description": "Подписка", "quantity": "1.00", "amount": {"value": PRICE_RUB, "currency": "RUB"}, "vat_code": 1}]}}, idempotence_key)
-            await asyncio.to_thread(_insert_payment_row, payment.id, sid, payment.status)
-            return {"confirmation_url": payment.confirmation.confirmation_url, "payment_id": payment.id}
-        except HTTPException:
-            raise
-        except Exception as e:
-            log.exception("YooKassa Payment.create failed")
-            raise HTTPException(502, detail={"message": f"Ошибка платёжной системы: {e}"})
+            data = await _api_create_payment(email, sid)
+            pid = data["id"]
+            await asyncio.to_thread(_insert_payment_row, pid, sid, data.get("status", "pending"))
+            url = (data.get("confirmation") or {}).get("confirmation_url")
+            if not url:
+                raise HTTPException(502, detail={"message": "ЮKassa не вернула ссылку на оплату"})
+            return {"confirmation_url": url, "payment_id": pid}
         finally:
             _payment_locks.pop(sid, None)
 
