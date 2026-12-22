@@ -2635,21 +2635,67 @@ async def _api_create_payment(email: str, sid: str) -> dict:
     })
 
 
+def _require_diag(request: Request, token: Optional[str] = None) -> None:
+    """Единая защита для всех /diag/* эндпоинтов."""
+    if not DIAG_ENABLED:
+        raise HTTPException(404)
+    token = request.headers.get("x-diag-token") or token
+    if not YOOKASSA_WEBHOOK_SECRET:
+        raise HTTPException(503, detail="YOOKASSA_WEBHOOK_SECRET is not set in env")
+    if not token or not compare_digest(token, YOOKASSA_WEBHOOK_SECRET):
+        raise HTTPException(403, detail="bad token")
+
+
+def _mounts_info() -> dict:
+    """Диагностика томов/путей: монтирования + доступность /data + путь к БД."""
+    info = {}
+    wanted = {"/data", "/app", "/", "/mnt", "/storage", "/tmp"}
+    try:
+        mounts = []
+        with open("/proc/mounts", encoding="utf-8", errors="replace") as _f:
+            for _line in _f:
+                _parts = _line.split()
+                if len(_parts) < 3:
+                    continue
+                _device, _path, _fstype = _parts[0], _parts[1], _parts[2]
+                if _path in wanted:
+                    mounts.append({"path": _path, "device": _device, "fstype": _fstype})
+        info["mounts"] = mounts
+    except Exception as e:
+        info["mounts"] = []
+        info["error"] = str(e)
+    info["data_exists"] = os.path.isdir("/data")
+    info["data_ismount"] = os.path.ismount("/data")
+    try:
+        with open("/data/.probe", "w", encoding="utf-8") as _pf:
+            _pf.write("probe")
+        os.unlink("/data/.probe")
+        info["data_writable"] = True
+    except Exception as e:
+        info["data_writable"] = False
+        info["data_error"] = str(e)
+    info["db_path"] = os.getenv("DATABASE_PATH", "app.db")
+    info["db_path_absolute"] = os.path.isabs(info["db_path"])
+    return info
+
+
 @app.get("/diag/version", include_in_schema=False)
 async def diag_version():
     try:
         with open(__file__, encoding="utf-8") as _f:
             _lines = sum(1 for _ in _f)
     except Exception:
-        _lines = 0
+        _lines = _APP_LINES
     return {
         "ok": True,
-        "build": "diag-v3",
-        "file_lines": _APP_LINES,
+        "build": "diag-v4",
+        "file_lines": _lines,
         "features": {
             "api_create_payment": True,
             "diag_yookassa": True,
             "diag_version": True,
+            "diag_db_guarded": True,
+            "mounts_info": True,
             "tone": True,
             "quality": True,
             "yookassa_attempts": YOOKASSA_ATTEMPTS,
@@ -2661,7 +2707,8 @@ async def diag_version():
 
 
 @app.get("/diag/db")
-async def diag_db():
+async def diag_db(request: Request, token: str = ""):
+    _require_diag(request, token)
     import sqlite3
     info = {"cwd": os.getcwd()}
     try:
@@ -2680,19 +2727,14 @@ async def diag_db():
         info["error"] = str(e)
     p = info.get("db_path") or ""
     info["looks_ephemeral"] = bool(p) and (p.startswith("/app") or p.startswith("/tmp"))
-    info["hint"] = "db_path внутри /app или /tmp — данные могут стираться при пересборке. Перенесите на постоянный том через DB_PATH." if info["looks_ephemeral"] else "ok"
+    info["hint"] = "db_path внутри /app или /tmp — данные могут стираться при пересборке. Перенесите на постоянный том через DATABASE_PATH." if info["looks_ephemeral"] else "ok"
+    info["mounts_info"] = _mounts_info()
     return info
 
 
 @app.get("/diag/yookassa", include_in_schema=False)
 async def diag_yookassa(request: Request, token: str = ""):
-    if not DIAG_ENABLED:
-        raise HTTPException(404)
-    token = request.headers.get("x-diag-token") or token
-    if not YOOKASSA_WEBHOOK_SECRET:
-        raise HTTPException(503, detail="YOOKASSA_WEBHOOK_SECRET is not set in env")
-    if not token or not compare_digest(token, YOOKASSA_WEBHOOK_SECRET):
-        raise HTTPException(403, detail="bad token")
+    _require_diag(request, token)
     import socket as _socket
     host = "api.yookassa.ru"
     res = {
@@ -2744,13 +2786,7 @@ async def diag_yookassa(request: Request, token: str = ""):
 
 @app.get("/diag/payments", include_in_schema=False)
 async def diag_payments(request: Request, token: str = ""):
-    if not DIAG_ENABLED:
-        raise HTTPException(404)
-    token = request.headers.get("x-diag-token") or token
-    if not YOOKASSA_WEBHOOK_SECRET:
-        raise HTTPException(503, detail="YOOKASSA_WEBHOOK_SECRET is not set in env")
-    if not compare_digest(token, YOOKASSA_WEBHOOK_SECRET):
-        raise HTTPException(403, detail="bad token")
+    _require_diag(request, token)
 
     def _rows():
         with get_db() as conn:
