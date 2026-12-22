@@ -89,6 +89,17 @@
   .qc-diff-note { font-size: 11px; color: var(--muted); }
   .qc-revert { width: auto; margin: 0; padding: 3px 9px; font-size: 11px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); color: var(--muted); cursor: pointer; }
   .edit-badge { display: inline-block; padding: 1px 8px; border-radius: 999px; background: #dbeafe; color: #1d4ed8; font-size: 11px; font-weight: 700; margin-left: 6px; }
+  /* прогресс перевода */
+  .progress-wrap{margin-top:14px;}
+  .progress-bar{position:relative;height:10px;border-radius:999px;background:#e3e8ef;overflow:hidden;}
+  .progress-fill{height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#2563eb,#8b5cf6);transition:width .4s ease;}
+  .progress-fill.indeterminate{width:100%!important;background:linear-gradient(90deg,#2563eb,#8b5cf6,#2563eb);background-size:200% 100%;animation:progPulse 1.8s linear infinite;}
+  @keyframes progPulse{0%{background-position:0% 0}100%{background-position:200% 0}}
+  .progress-text{font-size:13px;color:var(--muted);text-align:center;margin-top:8px;}
+  .progress-stats{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px;font-size:12px;color:var(--muted);line-height:1.5;}
+  .progress-stats strong{color:var(--text);font-weight:700;}
+  .p-chip{background:#eef2ff;color:#4338ca;border-radius:999px;padding:1px 8px;font-size:11px;font-weight:600;}
+  .progress-log{margin-top:8px;display:flex;flex-direction:column;gap:2px;font-size:11px;color:var(--muted);max-height:84px;overflow:hidden;font-variant-numeric:tabular-nums;}
 </style>
 
 <div class="hero-container">
@@ -235,6 +246,8 @@
   <div class="progress-wrap" id="progressWrap">
     <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
     <div class="progress-text" id="progressText">Подготовка…</div>
+    <div class="progress-stats" id="progressStats"></div>
+    <div class="progress-log" id="progressLog"></div>
     <div style="text-align:center;margin-top:10px">
       <button type="button" id="cancelBtn" style="display:none;width:auto;padding:6px 16px;font-size:12px;background:#dc2626">Отменить</button>
     </div>
@@ -457,6 +470,64 @@
     progressFill.classList.toggle('indeterminate', on);
   }
 
+  const progressStats = $('progressStats'), progressLog = $('progressLog');
+  const STAGE_LABEL = { queued: 'В очереди', parsing: 'Читаем файлы', translating: 'Переводим', building: 'Собираем результат', done: 'Готово', error: 'Ошибка' };
+  let progressLogRows = [];
+  let tickBase = null;
+  let tickTimer = null;
+
+  function fmtDur(sec) {
+    sec = Math.max(0, Math.round(Number(sec) || 0));
+    const m = Math.floor(sec / 60), s = sec % 60;
+    return m ? `${m}:${String(s).padStart(2, '0')}` : `${s} с`;
+  }
+
+  function stopTicker() {
+    if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+  }
+
+  function resetProgressDetail() {
+    stopTicker();
+    tickBase = null;
+    progressLogRows = [];
+    if (progressStats) progressStats.innerHTML = '';
+    if (progressLog) progressLog.innerHTML = '';
+  }
+
+  function pushProgressLog(text) {
+    if (!text) return;
+    if (progressLogRows[0] === text) return;
+    progressLogRows.unshift(text);
+    progressLogRows = progressLogRows.slice(0, 4);
+    if (progressLog) progressLog.innerHTML = progressLogRows.map(t => `<div>${escapeHtml(t)}</div>`).join('');
+  }
+
+  function renderProgressDetail(d) {
+    if (!progressStats) return;
+    const finished = d.stage === 'done' || d.stage === 'error' || d.status === 'done' || d.status === 'error';
+    tickBase = { at: Date.now(), elapsed: Number(d.elapsed || 0) };
+    if (!finished && !tickTimer) {
+      tickTimer = setInterval(() => {
+        const el = $('pElapsed');
+        if (el && tickBase) el.textContent = fmtDur((Date.now() - tickBase.at) / 1000 + tickBase.elapsed);
+      }, 1000);
+    }
+    if (finished) stopTicker();
+    const pct = d.total ? Math.min(100, Math.round((d.progress / d.total) * 100)) : 0;
+    const stage = STAGE_LABEL[d.stage] || (d.status === 'preparing' ? 'Читаем файлы' : (d.status === 'done' ? 'Готово' : 'Переводим'));
+    const parts = [`<span class="p-chip">${escapeHtml(stage)}</span>`];
+    if (d.total) parts.push(`<span><strong>${d.progress}</strong> / ${d.total} строк</span>`);
+    if (d.total) parts.push(`<span><strong>${pct}%</strong></span>`);
+    if (d.batches_total) parts.push(`<span>батч ${Math.min((d.batches_done || 0) + 1, d.batches_total)} из ${d.batches_total}</span>`);
+    if (d.files_total > 1) parts.push(`<span>файл ${Math.min((d.files_done || 0) + 1, d.files_total)} из ${d.files_total}</span>`);
+    if (d.current_file) parts.push(`<span>${escapeHtml(d.current_file)}</span>`);
+    parts.push(`<span id="pElapsed">${fmtDur(Number(d.elapsed || 0))}</span>`);
+    if (d.eta_seconds !== null && d.eta_seconds !== undefined) parts.push(`<span>осталось ~${fmtDur(d.eta_seconds)}</span>`);
+    else if (d.eta) parts.push(`<span>${escapeHtml(d.eta)}</span>`);
+    progressStats.innerHTML = parts.join('');
+    pushProgressLog(d.message);
+  }
+
   function escapeHtml(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   }
@@ -640,6 +711,7 @@
     progressWrap.style.display = 'block';
     setProgress(0, 'Загрузка…');
     setIndeterminate(false);
+    resetProgressDetail();
 
     try {
       const engine = document.querySelector('input[name="engine"]:checked')?.value || 'yandexgpt';
@@ -688,17 +760,18 @@
         if (d.status === 'glossary') {
           setIndeterminate(true);
           setProgress(0, d.message || 'Строим глоссарий…');
+          renderProgressDetail(d);
         } else if (d.status === 'translating' || d.status === 'preparing') {
           setIndeterminate(false);
           const pct = d.total ? (d.progress / d.total) * 100 : 0;
-          const fileLabel = d.current_file ? ` (${d.current_file})` : '';
-          const eta = d.eta ? ` · ≈${d.eta}` : '';
           const label = d.message || `Переводим: ${d.progress}/${d.total}`;
-          setProgress(pct, `${label}${fileLabel}${eta}`);
+          setProgress(pct, label);
+          renderProgressDetail(d);
         } else if (d.status === 'done') {
           es.close();
           setProgress(100, 'Готово!');
           setIndeterminate(false);
+          renderProgressDetail(d);
           cancelBtn.style.display = 'none';
           await loadPreview(task_id);
           saveTaskToHistory(task_id, selected.map(f => f.name).join(', '));
@@ -707,6 +780,7 @@
           es.close();
           setStatus(d.error || d.message || 'Ошибка', 'error');
           setIndeterminate(false);
+          renderProgressDetail({ ...d, stage: 'error' });
           cancelBtn.style.display = 'none';
           if (btn && !btn.textContent.includes('Оформите')) btn.disabled = false;
         }
@@ -718,6 +792,7 @@
         msg = 'Сервер перезапускается или перегружен. Подождите 10 секунд, обновите страницу и выберите YandexGPT.';
       }
       setStatus(msg, 'error');
+      stopTicker();
       cancelBtn.style.display = 'none';
       if (btn && !btn.textContent.includes('Оформите')) btn.disabled = false;
     }
@@ -1295,7 +1370,7 @@
         if (d.status === 'done') { es.close(); $('videoStatus').textContent = 'Готово!'; await loadPreview(task_id); }
         else if (d.status === 'error') { es.close(); $('videoStatus').textContent = 'Ошибка: ' + (d.error || d.message); }
         else if (d.status === 'glossary') { $('videoStatus').textContent = d.message || 'Строим глоссарий…'; }
-        else { $('videoStatus').textContent = `Переводим: ${d.progress}/${d.total}`; }
+        else { $('videoStatus').textContent = (d.message || `Переводим: ${d.progress}/${d.total}`) + (d.eta ? ` · ≈${d.eta}` : ''); }
       };
     } catch (err) { $('videoStatus').textContent = 'Ошибка: ' + err.message; }
   });
