@@ -198,6 +198,7 @@ PREVIEW_MAX_ROWS = max(500, int(_clean_env("PREVIEW_MAX_ROWS", "10000")))
 MAX_TRANSLATE_CALLS_PER_FILE = 1500
 CACHE_TTL_DAYS = 60
 _PAYMENT_LOCK_TTL = 300
+TRIAL_REFUND_FALLBACK_RATIO = min(1.0, max(0.0, float(_clean_env("TRIAL_REFUND_FALLBACK_RATIO", "0.9"))))
 
 # === СКОРОСТЬ ===
 YANDEX_BATCH_SIZE = max(1, int(_clean_env("YANDEX_BATCH_SIZE", "60")))
@@ -1942,6 +1943,16 @@ def build_qc_html(task: Task) -> str:
 <table><thead><tr><th>#</th><th>Тайм-код</th><th>Оригинал</th><th>Перевод</th></tr></thead><tbody>{''.join(rows_html)}</tbody></table></body></html>"""
 
 
+def _should_refund_for_failure(rows: List[dict], fallback_count: int, ratio: float) -> bool:
+    """True, если перевод фактически не удался и попытку надо вернуть."""
+    if ratio <= 0:
+        return False
+    total = len(rows)
+    if total == 0:
+        return True
+    return (fallback_count / total) >= ratio
+
+
 async def translate_batch(task_id, files_data, target_lang, output_format, bilingual, engine):
     task = TASKS[task_id]
     tmp_path = None
@@ -2034,6 +2045,22 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
             task.styles_preserved = (task.tags_before == task.tags_after)
         cps_values = [r["cps"] for r in all_rows if r.get("cps", 0) > 0]
         task.cps_stats = {"avg": round(sum(cps_values) / len(cps_values), 1) if cps_values else 0, "too_fast": sum(1 for r in all_rows if r.get("cps_flag") == "fast"), "too_slow": sum(1 for r in all_rows if r.get("cps_flag") == "slow"), "too_long": sum(1 for r in all_rows if r.get("too_long")), "auto_wrapped": task.auto_wrapped, "retimed": task.retimed, "glossary_applied": sum(1 for r in all_rows if r.get("glossary_applied")), "fallback_count": sum(1 for r in all_rows if r.get("fallback")), "ass_issues": ass_issues, "same_translation_diff_origin": sum(1 for r in all_rows if r.get("is_translation_dup")), "consecutive_duplicates": sum(1 for r in all_rows if r.get("is_consecutive_dup")), "untranslated_literal": sum(1 for r in all_rows if r.get("is_literal_dup"))}
+        fb_count = task.cps_stats.get("fallback_count", 0)
+        if _should_refund_for_failure(all_rows, fb_count, TRIAL_REFUND_FALLBACK_RATIO):
+            # Движок не перевёл (вернул исходник) — попытку не списываем
+            if task.trial_consumed:
+                task.trial_consumed = False
+                await asyncio.to_thread(_refund_trial_both, task.sid, task.client_ip)
+            _cleanup_output(task.output_path)
+            task.output_path = ""
+            task.structured = all_rows
+            task.structured_total = len(all_rows)
+            task.progress = grand_total
+            task.status = "error"
+            task.error = f"Движок не перевёл {fb_count} из {len(all_rows)} строк — попытка не списана. Попробуйте другой движок."
+            task.message = task.error
+            log.warning("Batch %s: engine produced no translation (%d/%d), trial refunded", task_id, fb_count, len(all_rows))
+            return
         task.progress = grand_total
         task.status = "done"
         task.message = "Готово" + (f" (ошибок: {len(failed)})" if failed else "")
@@ -2704,6 +2731,27 @@ async def diag_version():
         "payments_enabled": PAYMENTS_ENABLED,
         "webhook_secret_set": bool(YOOKASSA_WEBHOOK_SECRET),
     }
+
+
+@app.get("/diag/reset-trials", include_in_schema=False)
+async def diag_reset_trials(request: Request, token: str = "", email: str = "", sid: str = "", reset_ip: int = 0):
+    _require_diag(request, token)
+    today = datetime.now().date().isoformat()
+    users_reset = 0
+    ip_reset = 0
+    with get_db() as conn:
+        if email:
+            cur = conn.execute("UPDATE users SET free_trials_used = 0 WHERE email = ?", (email.strip().lower(),))
+            users_reset = cur.rowcount
+        elif sid:
+            cur = conn.execute("UPDATE users SET free_trials_used = 0 WHERE session_id = ?", (sid,))
+            users_reset = cur.rowcount
+        else:
+            raise HTTPException(400, "нужен email или sid")
+        if reset_ip:
+            cur = conn.execute("DELETE FROM ip_trials")
+            ip_reset = cur.rowcount
+    return {"ok": True, "users_reset": users_reset, "ip_reset": ip_reset, "day": today}
 
 
 @app.get("/diag/db")
