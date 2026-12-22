@@ -217,16 +217,17 @@ def init_db() -> None:
         _migrate_add_column(conn, "translation_cache", "translated", "TEXT")
         _migrate_add_column(conn, "translation_cache", "created_at", "TEXT DEFAULT CURRENT_TIMESTAMP")
 
-        # --- unique e-mail index (requires de-duplication first) --------------
+        # email — метаданные сессии, не ключ: уникальность снята (ломала оплату при смене cookie)
         try:
-            cleared = _dedupe_emails_on(conn)
-            if cleared:
-                logger.warning("dedupe_emails: cleared %d duplicated email(s)", cleared)
-            conn.execute(
-                "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique ON users(email)"
-            )
+            conn.execute("DROP INDEX IF EXISTS idx_users_email_unique")
+        except Exception:
+            pass
+
+        # non-unique e-mail index kept for lookups
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
         except Exception as exc:
-            _warn(f"unique email index migration failed: {exc}")
+            _warn(f"email index migration failed: {exc}")
 
 
 def db_info() -> Dict[str, Any]:
@@ -242,6 +243,9 @@ def db_info() -> Dict[str, Any]:
         "payments": 0,
         "cache": 0,
         "looks_ephemeral": False,
+        "duplicate_emails": None,
+        "sessions_with_email": None,
+        "active_subscriptions": None,
     }
     try:
         info["db_exists"] = os.path.exists(DB_PATH)
@@ -276,6 +280,35 @@ def db_info() -> Dict[str, Any]:
                     info[key] = int(row[0]) if row is not None else 0
                 except sqlite3.Error as exc:
                     info[f"{key}_error"] = str(exc)
+
+            try:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM (SELECT email FROM users WHERE email IS NOT NULL GROUP BY email HAVING COUNT(*) > 1)"
+                ).fetchone()
+                info["duplicate_emails"] = int(row[0]) if row is not None else 0
+            except Exception as exc:
+                info["duplicate_emails"] = None
+                info["duplicate_emails_error"] = str(exc)
+
+            try:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM users WHERE email IS NOT NULL"
+                ).fetchone()
+                info["sessions_with_email"] = int(row[0]) if row is not None else 0
+            except Exception as exc:
+                info["sessions_with_email"] = None
+                info["sessions_with_email_error"] = str(exc)
+
+            try:
+                from datetime import datetime as _dt
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM users WHERE unlimited_until IS NOT NULL AND unlimited_until > ?",
+                    (_dt.now().isoformat(),),
+                ).fetchone()
+                info["active_subscriptions"] = int(row[0]) if row is not None else 0
+            except Exception as exc:
+                info["active_subscriptions"] = None
+                info["active_subscriptions_error"] = str(exc)
     except Exception as exc:
         info["error"] = str(exc)
     return info
