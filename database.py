@@ -1,6 +1,22 @@
+"""SQLite access layer for the FastAPI application.
+
+Provides:
+    * ``_connect()``      - configured sqlite3 connection (WAL, busy_timeout, ...)
+    * ``get_db()``        - context manager with commit/rollback/close
+    * ``init_db()``       - idempotent schema creation + migrations
+    * ``dedupe_emails()`` - email de-duplication helper (returns cleared count)
+    * ``db_info()``       - diagnostics dictionary
+"""
+from __future__ import annotations
+
+import logging
 import os
 import sqlite3
+import sys
 from contextlib import contextmanager
+from typing import Any, Dict, Iterable, List, Tuple
+
+logger = logging.getLogger("db")
 
 DB_PATH = os.getenv("DATABASE_PATH", "app.db")
 _db_dir = os.path.dirname(DB_PATH)
@@ -8,12 +24,20 @@ if _db_dir and not os.path.exists(_db_dir):
     os.makedirs(_db_dir, exist_ok=True)
 
 
-def _connect():
+def _warn(message: str) -> None:
+    """Log a warning and mirror it to stderr (used by best-effort migrations)."""
+    logger.warning(message)
+    print(f"WARNING: {message}", file=sys.stderr)
+
+
+def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=10000")
+    conn.execute("PRAGMA temp_store=MEMORY")
     return conn
 
 
@@ -30,61 +54,228 @@ def get_db():
         conn.close()
 
 
-def init_db():
+def _table_columns(conn: sqlite3.Connection, table: str) -> List[str]:
+    """Return the column names of ``table`` (empty list if it does not exist)."""
+    try:
+        rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    except sqlite3.Error:
+        return []
+    return [row[1] for row in rows]
+
+
+def _migrate_add_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> bool:
+    """Add ``column`` to ``table`` when it is missing. Returns True if added."""
+    columns = _table_columns(conn, table)
+    if not columns or column in columns:
+        return False
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+        logger.info("migration: added %s.%s", table, column)
+        return True
+    except sqlite3.Error as exc:
+        _warn(f"migration failed for {table}.{column}: {exc}")
+        return False
+
+
+def _dedupe_emails_on(conn: sqlite3.Connection) -> int:
+    """Null out duplicated e-mails on an open connection; return cleared count.
+
+    Winner priority per e-mail:
+        1. row with a non-empty ``unlimited_until``
+        2. latest ``created_at``
+        3. any remaining row (deterministic tie-break)
+
+    Rows are never deleted - only ``email`` is set to NULL - so that sessions
+    and payments attached to the losing rows stay intact.
+    """
+    try:
+        if "email" not in _table_columns(conn, "users"):
+            return 0
+
+        duplicates = conn.execute(
+            """
+            SELECT email
+            FROM users
+            WHERE email IS NOT NULL AND email != ''
+            GROUP BY email
+            HAVING COUNT(*) > 1
+            """
+        ).fetchall()
+        if not duplicates:
+            return 0
+
+        cleared = 0
+        for row in duplicates:
+            email = row[0]
+            try:
+                candidates: Iterable[sqlite3.Row] = conn.execute(
+                    """
+                    SELECT session_id,
+                           unlimited_until,
+                           created_at
+                    FROM users
+                    WHERE email = ?
+                    """,
+                    (email,),
+                ).fetchall()
+            except sqlite3.Error as exc:
+                _warn(f"dedupe: cannot read rows for a duplicated email: {exc}")
+                continue
+
+            def _sort_key(item: Tuple[int, sqlite3.Row]):
+                idx, r = item
+                unlimited = (r["unlimited_until"] or "").strip() != ""
+                created = r["created_at"] or ""
+                # Higher tuple wins: unlimited flag, newest created_at,
+                # then lowest row order (stable, deterministic).
+                return (1 if unlimited else 0, str(created), -idx)
+
+            ranked = sorted(enumerate(candidates), key=_sort_key, reverse=True)
+            losers = [r["session_id"] for _, r in ranked[1:]]
+            if not losers:
+                continue
+            placeholders = ",".join("?" for _ in losers)
+            try:
+                cur = conn.execute(
+                    f"UPDATE users SET email = NULL WHERE session_id IN ({placeholders})",
+                    losers,
+                )
+                cleared += cur.rowcount if cur.rowcount and cur.rowcount > 0 else len(losers)
+            except sqlite3.Error as exc:
+                _warn(f"dedupe: cannot clear duplicated emails: {exc}")
+        return cleared
+    except Exception as exc:  # pragma: no cover - defensive
+        _warn(f"dedupe_emails failed: {exc}")
+        return 0
+
+
+def dedupe_emails() -> int:
+    """De-duplicate ``users.email`` values and return the number of cleared rows."""
+    try:
+        with get_db() as conn:
+            return _dedupe_emails_on(conn)
+    except Exception as exc:
+        _warn(f"dedupe_emails failed: {exc}")
+        return 0
+
+
+def init_db() -> None:
+    """Create the schema if needed and run all idempotent migrations."""
     with get_db() as conn:
-        conn.executescript("""
-        CREATE TABLE IF NOT EXISTS users (
-            session_id TEXT PRIMARY KEY,
-            unlimited_until TEXT,
-            files_today INTEGER DEFAULT 0,
-            day TEXT,
-            free_trials_used INTEGER DEFAULT 0,
-            email TEXT,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE TABLE IF NOT EXISTS payments (
-            payment_id TEXT PRIMARY KEY,
-            session_id TEXT NOT NULL,
-            status TEXT NOT NULL,
-            amount TEXT,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE TABLE IF NOT EXISTS translation_cache (
-            text_hash TEXT PRIMARY KEY,
-            source_lang TEXT,
-            target_lang TEXT,
-            engine TEXT,
-            translated TEXT,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE INDEX IF NOT EXISTS idx_payments_session ON payments(session_id);
-        CREATE INDEX IF NOT EXISTS idx_cache_lang ON translation_cache(source_lang, target_lang);
-        CREATE INDEX IF NOT EXISTS idx_cache_created ON translation_cache(created_at);
-        """)
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                session_id TEXT PRIMARY KEY,
+                unlimited_until TEXT,
+                files_today INTEGER DEFAULT 0,
+                day TEXT,
+                free_trials_used INTEGER DEFAULT 0,
+                email TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS payments (
+                payment_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                amount TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS translation_cache (
+                text_hash TEXT PRIMARY KEY,
+                source_lang TEXT,
+                target_lang TEXT,
+                engine TEXT,
+                translated TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX IF NOT EXISTS idx_payments_session ON payments(session_id);
+            CREATE INDEX IF NOT EXISTS idx_cache_lang ON translation_cache(source_lang, target_lang);
+            CREATE INDEX IF NOT EXISTS idx_cache_created ON translation_cache(created_at);
+            CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(status);
+            CREATE INDEX IF NOT EXISTS idx_payments_created ON payments(created_at);
+            CREATE INDEX IF NOT EXISTS idx_users_unlimited ON users(unlimited_until);
+            """
+        )
 
-        # Миграции для существующих баз
-        cols = [r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()]
-        if "free_trials_used" not in cols:
-            conn.execute("ALTER TABLE users ADD COLUMN free_trials_used INTEGER DEFAULT 0")
-        if "email" not in cols:
-            conn.execute("ALTER TABLE users ADD COLUMN email TEXT")
-        if "unlimited_until" not in cols:
-            conn.execute("ALTER TABLE users ADD COLUMN unlimited_until TEXT")
-        if "files_today" not in cols:
-            conn.execute("ALTER TABLE users ADD COLUMN files_today INTEGER DEFAULT 0")
-        if "day" not in cols:
-            conn.execute("ALTER TABLE users ADD COLUMN day TEXT")
+        # --- column migrations (idempotent, driven by PRAGMA table_info) -------
+        _migrate_add_column(conn, "users", "unlimited_until", "TEXT")
+        _migrate_add_column(conn, "users", "files_today", "INTEGER DEFAULT 0")
+        _migrate_add_column(conn, "users", "day", "TEXT")
+        _migrate_add_column(conn, "users", "free_trials_used", "INTEGER DEFAULT 0")
+        _migrate_add_column(conn, "users", "email", "TEXT")
+        _migrate_add_column(conn, "users", "created_at", "TEXT DEFAULT CURRENT_TIMESTAMP")
 
-        cols = [r["name"] for r in conn.execute("PRAGMA table_info(translation_cache)").fetchall()]
-        if "engine" not in cols:
-            conn.execute("ALTER TABLE translation_cache ADD COLUMN engine TEXT")
+        _migrate_add_column(conn, "payments", "status", "TEXT")
+        _migrate_add_column(conn, "payments", "amount", "TEXT")
+        _migrate_add_column(conn, "payments", "created_at", "TEXT DEFAULT CURRENT_TIMESTAMP")
+        _migrate_add_column(conn, "payments", "updated_at", "TEXT DEFAULT CURRENT_TIMESTAMP")
 
-        cols = [r["name"] for r in conn.execute("PRAGMA table_info(payments)").fetchall()]
-        if "updated_at" not in cols:
-            conn.execute("ALTER TABLE payments ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP")
+        _migrate_add_column(conn, "translation_cache", "source_lang", "TEXT")
+        _migrate_add_column(conn, "translation_cache", "target_lang", "TEXT")
+        _migrate_add_column(conn, "translation_cache", "engine", "TEXT")
+        _migrate_add_column(conn, "translation_cache", "translated", "TEXT")
+        _migrate_add_column(conn, "translation_cache", "created_at", "TEXT DEFAULT CURRENT_TIMESTAMP")
 
+        # --- unique e-mail index (requires de-duplication first) --------------
         try:
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
-        except Exception:
-            pass
+            cleared = _dedupe_emails_on(conn)
+            if cleared:
+                logger.warning("dedupe_emails: cleared %d duplicated email(s)", cleared)
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique ON users(email)"
+            )
+        except Exception as exc:
+            _warn(f"unique email index migration failed: {exc}")
+
+
+def db_info() -> Dict[str, Any]:
+    """Return a diagnostics dictionary describing the current database."""
+    info: Dict[str, Any] = {
+        "db_path": DB_PATH,
+        "db_abs": os.path.abspath(DB_PATH),
+        "db_exists": False,
+        "db_size": 0,
+        "is_absolute": os.path.isabs(DB_PATH),
+        "wal_enabled": None,
+        "users": 0,
+        "payments": 0,
+        "cache": 0,
+        "looks_ephemeral": False,
+    }
+    try:
+        info["db_exists"] = os.path.exists(DB_PATH)
+        if info["db_exists"]:
+            try:
+                info["db_size"] = os.path.getsize(DB_PATH)
+            except OSError as exc:
+                info["db_size_error"] = str(exc)
+
+        normalized = os.path.abspath(DB_PATH).replace("\\", "/")
+        info["looks_ephemeral"] = bool(
+            (not info["is_absolute"])
+            or normalized == "/app"
+            or normalized.startswith("/app/")
+        )
+
+        with get_db() as conn:
+            try:
+                row = conn.execute("PRAGMA journal_mode").fetchone()
+                if row is not None:
+                    info["wal_enabled"] = str(row[0])
+            except sqlite3.Error as exc:
+                info["wal_error"] = str(exc)
+
+            for key, table in (
+                ("users", "users"),
+                ("payments", "payments"),
+                ("cache", "translation_cache"),
+            ):
+                try:
+                    row = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
+                    info[key] = int(row[0]) if row is not None else 0
+                except sqlite3.Error as exc:
+                    info[f"{key}_error"] = str(exc)
+    except Exception as exc:
+        info["error"] = str(exc)
+    return info
