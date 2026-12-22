@@ -1427,6 +1427,11 @@ class Task:
     structured_total: int = 0
     client_ip: str = ""
     trial_consumed: bool = False
+    stage: str = "queued"
+    batches_total: int = 0
+    batches_done: int = 0
+    files_total: int = 0
+    files_done: int = 0
 
     def get_eta_smart(self) -> str:
         if not self.total or self.progress >= self.total or self.status != "translating":
@@ -1435,7 +1440,7 @@ class Task:
         start = self.translation_started_at or self.started_at
         elapsed = now - start
         if self.progress <= 0:
-            return "оцениваем…" if elapsed < 3 else "меньше минуты"
+            return "первые строки — обычно 5–20 с" if elapsed < 3 else "меньше минуты"
         if elapsed < 3:
             return "меньше минуты"
         rate = self.progress / elapsed
@@ -1449,6 +1454,22 @@ class Task:
         if sec < 180:
             return "около 2 минут"
         return f"около {max(1, round(sec / 60))} мин"
+
+    def get_eta_seconds(self) -> Optional[int]:
+        if not self.total or self.progress >= self.total or self.status != "translating":
+            return None
+        start = self.translation_started_at or self.started_at
+        elapsed = time.time() - start
+        if self.progress <= 0 or elapsed <= 0:
+            return None
+        rate = self.progress / elapsed
+        if rate <= 0:
+            return None
+        return max(0, int((self.total - self.progress) / rate))
+
+    def elapsed_seconds(self) -> int:
+        start = self.translation_started_at or self.started_at
+        return max(0, int(time.time() - start))
 
 
 TASKS: Dict[str, Task] = {}
@@ -1653,16 +1674,18 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
         uid_to_trans: Dict[int, str] = {}
         if uniq_texts:
             batches = [list(range(i, min(i + batch_size, len(uniq_texts)))) for i in range(0, len(uniq_texts), batch_size)]
+            task.batches_total += len(batches)
 
             async def wrapped(uids):
                 nonlocal local_done
                 async with batch_sem:
                     chunk = [uniq_texts[u] for u in uids]
                     await run_batch(chunk, uids, uid_to_trans)
+                    task.batches_done += 1
                     local_done += sum(uid_weights[u] for u in uids)
                     task.progress = min(grand_total, offset + local_done)
                     task.total = grand_total
-                    task.message = f"Переводим LRC: {task.progress} из {task.total}"
+                    task.message = f"Переводим LRC: {task.progress} из {task.total} строк · батч {task.batches_done}/{task.batches_total}"
 
             tasks_list = [asyncio.create_task(wrapped(b)) for b in batches]
             try:
@@ -1747,6 +1770,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
     uid_to_trans: Dict[int, str] = {}
     if uniq_texts:
         batches = [list(range(i, min(i + batch_size, len(uniq_texts)))) for i in range(0, len(uniq_texts), batch_size)]
+        task.batches_total += len(batches)
 
         async def wrapped_sub(uids):
             nonlocal local_done
@@ -1755,10 +1779,11 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
             async with batch_sem:
                 chunk = [uniq_texts[u] for u in uids]
                 await run_batch(chunk, uids, uid_to_trans)
+                task.batches_done += 1
                 local_done += sum(uid_weights[u] for u in uids)
                 task.progress = min(grand_total, offset + local_done)
                 task.total = grand_total
-                task.message = f"Переводим: {task.progress} из {task.total}"
+                task.message = f"Переводим: {task.progress} из {task.total} строк · батч {task.batches_done}/{task.batches_total}"
 
         tasks_list = [asyncio.create_task(wrapped_sub(b)) for b in batches]
         try:
@@ -1961,6 +1986,8 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
         task.status = "preparing"
         task.engine = engine
         task.message = "Разбираем файл…"
+        task.stage = "parsing"
+        task.files_total = len(files_data)
         if len(files_data) == 1:
             await asyncio.to_thread(_save_original, task, files_data[0][0])
             task.original_filename = files_data[0][1]
@@ -1976,7 +2003,9 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
         parsed_all = []
         grand_total = 0
         failed = []
-        for raw, name in files_data:
+        for _fi, (raw, name) in enumerate(files_data, 1):
+            task.message = f"Читаем файл {_fi} из {len(files_data)}: {name}"
+            task.files_done = _fi - 1
             try:
                 ext, parsed, n, enc_info = await asyncio.to_thread(parse_file_to_events, raw, name)
                 parsed_all.append((name, ext, parsed))
@@ -1992,7 +2021,8 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
         task.glossary = user_glossary
         task.status = "translating"
         task.translation_started_at = time.time()
-        task.message = "Переводим…"
+        task.stage = "translating"
+        task.message = f"Переводим {grand_total} строк…"
         outputs, all_rows = [], []
         offset = 0
         file_ranges = []
@@ -2006,6 +2036,8 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
             offset += len(rows)
             file_ranges.append((name, file_start, offset))
         task.file_ranges = file_ranges
+        task.stage = "building"
+        task.message = "Собираем результат…"
         single_ext = parsed_all[0][1] if len(parsed_all) == 1 else ""
         ass_issues = validate_ass_sections(outputs[0][2]) if single_ext in (".ass", ".ssa") and outputs else []
         if len(outputs) == 1:
@@ -2057,12 +2089,14 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
             task.structured_total = len(all_rows)
             task.progress = grand_total
             task.status = "error"
+            task.stage = "error"
             task.error = f"Движок не перевёл {fb_count} из {len(all_rows)} строк — попытка не списана. Попробуйте другой движок."
             task.message = task.error
             log.warning("Batch %s: engine produced no translation (%d/%d), trial refunded", task_id, fb_count, len(all_rows))
             return
         task.progress = grand_total
         task.status = "done"
+        task.stage = "done"
         task.message = "Готово" + (f" (ошибок: {len(failed)})" if failed else "")
         log.info("Done %s: engine=%s retimed=%d fallback=%d lines=%d", task_id, engine, task.retimed, task.cps_stats["fallback_count"], len(all_rows))
     except TaskCancelled:
@@ -2075,6 +2109,7 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
             task.trial_consumed = False
             await asyncio.to_thread(_refund_trial_both, task.sid, task.client_ip)
         task.status = "error"
+        task.stage = "error"
         task.error = "Отменено"
         task.message = "Отменено"
     except Exception as e:
@@ -2087,6 +2122,7 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
             task.trial_consumed = False
             await asyncio.to_thread(_refund_trial_both, task.sid, task.client_ip)
         task.status = "error"
+        task.stage = "error"
         task.error = str(e)
         task.message = f"Ошибка: {e}"
         log.exception("Batch %s failed", task_id)
@@ -2407,10 +2443,29 @@ async def progress(task_id: str, request: Request, sid: Optional[str] = Cookie(N
                 _ip_left = ip_trials_left(request)
                 trials_cached = _sid_left if _sid_left is None else min(_sid_left, _ip_left)
                 last_user_check = now
-            cur = (task.progress, task.total, task.status, task.message, task.error, trials_cached)
+            cur = (task.progress, task.total, task.status, task.message, task.error, trials_cached, task.stage, task.batches_done, task.batches_total, task.files_done)
             if cur != last_sent:
                 last_sent = cur
-                payload = {"type": "update", "status": task.status, "progress": task.progress, "total": task.total, "message": task.message, "error": task.error, "eta": task.get_eta_smart(), "current_file": _current_file_name(task), "trials_left": trials_cached, "rows_done": task.structured_total or len(task.structured)}
+                payload = {
+                    "type": "update",
+                    "status": task.status,
+                    "stage": task.stage,
+                    "progress": task.progress,
+                    "total": task.total,
+                    "message": task.message,
+                    "error": task.error,
+                    "eta": task.get_eta_smart(),
+                    "eta_seconds": task.get_eta_seconds(),
+                    "elapsed": task.elapsed_seconds(),
+                    "current_file": _current_file_name(task),
+                    "files_total": task.files_total or len(task.file_ranges),
+                    "files_done": task.files_done,
+                    "batches_total": task.batches_total,
+                    "batches_done": task.batches_done,
+                    "engine": task.engine,
+                    "trials_left": trials_cached,
+                    "rows_done": task.structured_total or len(task.structured),
+                }
                 yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
             if task.status in ("done", "error"):
                 break
