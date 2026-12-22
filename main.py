@@ -407,6 +407,14 @@ async def lifespan(app: FastAPI):
     _ensure_ip_trials_table()
     log.info("DB init. Yandex=%s (model=%s), Giga=%s, Pay=%s, batch=%d, conc=%d", bool(yandexgpt_client), YC_MODEL, bool(cloudru_client), PAYMENTS_ENABLED, YANDEX_BATCH_SIZE, YANDEX_CONCURRENCY)
     tasks = [asyncio.create_task(_periodic_cache_cleanup()), asyncio.create_task(_cleanup_payment_locks()), asyncio.create_task(_keepalive_loop()), asyncio.create_task(_probe_gigachat())]
+    if os.getenv("TELEGRAM_BOT_TOKEN", "").strip():
+        try:
+            import telegram_bot
+            _tg_task = asyncio.create_task(telegram_bot.bot_loop())
+            tasks.append(_tg_task)
+            log.info("Telegram bot: polling started")
+        except Exception as _tg_e:
+            log.warning("Telegram bot not started: %s", _tg_e)
     try:
         yield
     finally:
