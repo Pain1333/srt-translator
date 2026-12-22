@@ -1,5 +1,6 @@
 import io, os, re, json, uuid, time, copy, hashlib, logging, asyncio, ipaddress
 import contextlib, tempfile, unicodedata, random
+import sqlite3
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -28,7 +29,8 @@ from yookassa import Payment, Configuration
 
 from database import init_db, get_db
 try:
-    _APP_LINES = len(open(__file__, encoding="utf-8").readlines())
+    with open(__file__, encoding="utf-8") as _lines_f:
+        _APP_LINES = sum(1 for _ in _lines_f)
 except Exception:
     _APP_LINES = 0
 
@@ -193,8 +195,8 @@ MAX_VIDEO_SIZE = 100 * 1024 * 1024
 TASK_TTL = 300
 MAX_TASKS = 5
 MAX_CONCURRENT_TASKS_GLOBAL = 3
-MAX_INPUT_LINES = max(500, int(_clean_env("MAX_INPUT_LINES", "8000")))
-PREVIEW_MAX_ROWS = max(500, int(_clean_env("PREVIEW_MAX_ROWS", "10000")))
+MAX_INPUT_LINES = max(500, int(_clean_env("MAX_INPUT_LINES", "5000")))
+PREVIEW_MAX_ROWS = max(500, int(_clean_env("PREVIEW_MAX_ROWS", "5000")))
 MAX_TRANSLATE_CALLS_PER_FILE = 1500
 CACHE_TTL_DAYS = 60
 _PAYMENT_LOCK_TTL = 300
@@ -366,17 +368,18 @@ async def _keepalive_loop():
 
 
 async def _probe_gigachat():
-    global _gigachat_ok
+    global _gigachat_ok, _gigachat_block_until
     if not cloudru_client:
         _gigachat_ok = False
         return
     try:
         await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "user", "content": "ping"}], max_tokens=1, temperature=0, timeout=12.0), timeout=15.0)
         _gigachat_ok = True
+        _gigachat_block_until = 0.0
         log.info("GigaChat probe OK")
     except Exception as e:
-        _gigachat_ok = True
-        log.warning("GigaChat probe failed: %s", e)
+        _gigachat_block_until = time.time() + 60
+        log.warning("GigaChat probe failed: %s (blocked 60s)", e)
 
 
 async def _periodic_cache_cleanup():
@@ -996,8 +999,8 @@ async def translate_hybrid(text: str, target_lang: str, context: Optional[List[s
     if cached is not None:
         return cached
     if not yandexgpt_client or _breaker_yandex.is_open():
-        return await translate_yandexgpt(text, target_lang, glossary)
-    base = await translate_yandexgpt(text, target_lang, glossary)
+        return await translate_yandexgpt(text, target_lang, glossary, tone=tone)
+    base = await translate_yandexgpt(text, target_lang, glossary, tone=tone)
     if base == text or not _gigachat_available():
         return base
     glossary_block = ""
@@ -1040,6 +1043,10 @@ def detect_duplicates(rows: List[dict]) -> Dict[str, List[int]]:
     for r in rows:
         t_k = r["translated"].strip().lower()
         o_k = (r.get("original") or "").strip().lower()
+        if r.get("already_target"):
+            # строка уже на целевом языке — это не "непереведённая" строка
+            prev = t_k
+            continue
         if o_k and t_k and t_k == o_k and len(t_k) >= 3:
             literal.append(r["index"])
         if t_k and t_k == prev and len(t_k) >= 5:
@@ -1058,6 +1065,12 @@ def _mark_duplicates(rows: List[dict]) -> None:
     s1, s2, s3 = set(dups["same_translation_diff_origin"]), set(dups["consecutive_duplicates"]), set(dups["untranslated_literal"])
     for r in rows:
         idx = r["index"]
+        if r.get("already_target"):
+            r["is_translation_dup"] = False
+            r["is_consecutive_dup"] = False
+            r["is_literal_dup"] = False
+            r["duplicate"] = False
+            continue
         r["is_translation_dup"] = idx in s1
         r["is_consecutive_dup"] = idx in s2
         r["is_literal_dup"] = idx in s3
@@ -1499,6 +1512,7 @@ def _save_original(task, data: bytes) -> None:
 def _cleanup_task_files(task) -> None:
     _cleanup_output(getattr(task, "output_path", ""))
     _cleanup_output(getattr(task, "original_path", ""))
+    task.original_bytes = b""
 
 
 def cleanup_tasks():
@@ -1643,13 +1657,15 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
         uniq_texts: List[str] = []
         text_to_uid: Dict[str, int] = {}
         item_uids: List[int] = []
+        already_flags: List[bool] = [False] * len(originals)
         skipped = 0
-        for orig in originals:
+        for i, orig in enumerate(originals):
             if not orig.strip() or not _has_letters(orig):
                 item_uids.append(-1)
                 skipped += 1
                 continue
             if ENABLE_SKIP_TARGET_LANG and is_already_target(orig, target_lang):
+                already_flags[i] = True
                 item_uids.append(-1)
                 skipped += 1
                 continue
@@ -1710,7 +1726,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
             ts_strs = [_ms_to_lrc_ts(t, p) for t, p in zip(item["times"], precs)]
             cps = calculate_cps(translated, 3000)
             gloss_applied = bool(glossary) and any(s.lower() in originals[i].lower() and t.lower() in translated.lower() for s, t in (glossary or {}).items())
-            rows.append({"index": offset + i, "time": ", ".join(s.strip("[]") for s in ts_strs), "original": originals[i], "translated": translated, "too_long": chk["too_long"], "max_line": chk["max_line"], "warnings": chk["warnings"], "cps": round(cps, 1), "cps_flag": "fast" if cps > CPS_MAX else ("slow" if cps < CPS_MIN else None), "cps_before": None, "cps_after": round(cps, 1), "untranslated": detect_untranslated(translated, target_lang), "fallback": item.get("_fallback", False), "duplicate": False, "is_literal_dup": False, "is_consecutive_dup": False, "is_translation_dup": False, "retimed": False, "glossary_applied": gloss_applied})
+            rows.append({"index": offset + i, "time": ", ".join(s.strip("[]") for s in ts_strs), "original": originals[i], "translated": translated, "too_long": chk["too_long"], "max_line": chk["max_line"], "warnings": chk["warnings"], "cps": round(cps, 1), "cps_flag": "fast" if cps > CPS_MAX else ("slow" if cps < CPS_MIN else None), "cps_before": None, "cps_after": round(cps, 1), "untranslated": detect_untranslated(translated, target_lang), "fallback": item.get("_fallback", False), "duplicate": False, "is_literal_dup": False, "is_consecutive_dup": False, "is_translation_dup": False, "retimed": False, "glossary_applied": gloss_applied, "already_target": already_flags[i]})
         _mark_duplicates(rows)
         task.progress = offset + len(parsed)
 
@@ -1739,6 +1755,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
     uniq_texts: List[str] = []
     text_to_uid: Dict[str, int] = {}
     event_uids: List[int] = []
+    already_flags: List[bool] = [False] * len(protected)
     skipped = 0
     for i, p in enumerate(protected):
         if not originals[i].strip() or not _has_letters(originals[i]):
@@ -1746,6 +1763,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
             skipped += 1
             continue
         if ENABLE_SKIP_TARGET_LANG and is_already_target(originals[i], target_lang):
+            already_flags[i] = True
             event_uids.append(-1)
             skipped += 1
             continue
@@ -1828,7 +1846,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
         chk = check_line(clean_t, max_chars)
         rti = retimed_info.get(id(ev))
         gloss_applied = bool(glossary) and any(s.lower() in originals[i].lower() and t.lower() in clean_t.lower() for s, t in (glossary or {}).items())
-        rows.append({"index": offset + i, "time": f"{_fmt_td(ev_start)} → {_fmt_td(ev_end)}", "original": originals[i], "translated": clean_t, "too_long": chk["too_long"], "max_line": chk["max_line"], "warnings": chk["warnings"], "cps": round(cps, 1), "cps_flag": "fast" if cps > CPS_MAX else ("slow" if cps < CPS_MIN else None), "cps_before": rti[0] if rti else None, "cps_after": rti[1] if rti else round(cps, 1), "untranslated": detect_untranslated(clean_t, target_lang), "fallback": getattr(ev, "_fallback", False), "duplicate": False, "is_literal_dup": False, "is_consecutive_dup": False, "is_translation_dup": False, "retimed": rti is not None, "glossary_applied": gloss_applied, "duration_ms": round(dur_ms)})
+        rows.append({"index": offset + i, "time": f"{_fmt_td(ev_start)} → {_fmt_td(ev_end)}", "original": originals[i], "translated": clean_t, "too_long": chk["too_long"], "max_line": chk["max_line"], "warnings": chk["warnings"], "cps": round(cps, 1), "cps_flag": "fast" if cps > CPS_MAX else ("slow" if cps < CPS_MIN else None), "cps_before": rti[0] if rti else None, "cps_after": rti[1] if rti else round(cps, 1), "untranslated": detect_untranslated(clean_t, target_lang), "fallback": getattr(ev, "_fallback", False), "duplicate": False, "is_literal_dup": False, "is_consecutive_dup": False, "is_translation_dup": False, "retimed": rti is not None, "glossary_applied": gloss_applied, "already_target": already_flags[i], "duration_ms": round(dur_ms)})
     _mark_duplicates(rows)
     task.progress = offset + len(events)
 
@@ -1865,7 +1883,7 @@ def compute_quality(rows, task=None) -> dict:
                 "issues": {"too_long": 0, "cps_fast": 0, "untranslated": 0, "fallback": 0, "duplicates": 0}}
     too_long = sum(1 for r in rows if r.get("too_long"))
     cps_fast = sum(1 for r in rows if r.get("cps_flag") == "fast")
-    untr = sum(1 for r in rows if r.get("untranslated") or r.get("is_literal_dup"))
+    untr = sum(1 for r in rows if (r.get("untranslated") or r.get("is_literal_dup")) and not r.get("already_target"))
     fb = sum(1 for r in rows if r.get("fallback"))
     dup = sum(1 for r in rows if r.get("is_consecutive_dup") or r.get("is_translation_dup"))
     bad = too_long * 1.0 + cps_fast * 0.7 + untr * 1.0 + fb * 1.2 + dup * 0.5
@@ -2077,6 +2095,14 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
             task.styles_preserved = (task.tags_before == task.tags_after)
         cps_values = [r["cps"] for r in all_rows if r.get("cps", 0) > 0]
         task.cps_stats = {"avg": round(sum(cps_values) / len(cps_values), 1) if cps_values else 0, "too_fast": sum(1 for r in all_rows if r.get("cps_flag") == "fast"), "too_slow": sum(1 for r in all_rows if r.get("cps_flag") == "slow"), "too_long": sum(1 for r in all_rows if r.get("too_long")), "auto_wrapped": task.auto_wrapped, "retimed": task.retimed, "glossary_applied": sum(1 for r in all_rows if r.get("glossary_applied")), "fallback_count": sum(1 for r in all_rows if r.get("fallback")), "ass_issues": ass_issues, "same_translation_diff_origin": sum(1 for r in all_rows if r.get("is_translation_dup")), "consecutive_duplicates": sum(1 for r in all_rows if r.get("is_consecutive_dup")), "untranslated_literal": sum(1 for r in all_rows if r.get("is_literal_dup"))}
+        already_count = sum(1 for r in all_rows if r.get("already_target"))
+        task.cps_stats["already_target"] = already_count
+        if all_rows and already_count == len(all_rows):
+            if task.trial_consumed:
+                task.trial_consumed = False
+                await asyncio.to_thread(_refund_trial_both, task.sid, task.client_ip)
+            task.message = "Файл уже на целевом языке — перевод не требуется (попытка возвращена)."
+            log.info("Batch %s: all %d rows already target=%s, trial refunded", task_id, already_count, target_lang)
         fb_count = task.cps_stats.get("fallback_count", 0)
         if _should_refund_for_failure(all_rows, fb_count, TRIAL_REFUND_FALLBACK_RATIO):
             # Движок не перевёл (вернул исходник) — попытку не списываем
@@ -2129,20 +2155,21 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
 
 
 def _check_yookassa_ip(request) -> bool:
-    candidates = []
-    peer = request.client.host if request.client else ""
-    if peer:
-        candidates.append(peer)
-    xff = request.headers.get("x-forwarded-for", "")
-    candidates.extend([p.strip() for p in xff.split(",") if p.strip()])
-    for c in candidates:
-        try:
-            ip = ipaddress.ip_address(c)
-        except ValueError:
-            continue
-        if any(ip in net for net in YOOKASSA_ALLOWED_NETS):
-            return True
-    log.warning("Webhook rejected: no YooKassa IP in chain peer=%r xff=%r", peer, xff)
+    """Проверяет только реального клиента (правый недоверенный адрес XFF).
+
+    Перебор всей цепочки позволял обойти фильтр, подставив свой адрес в
+    X-Forwarded-For: прокси дописывает настоящий IP справа, поэтому брать
+    надо именно его, а не первый присланный клиентом.
+    """
+    ip_str = _resolve_client_ip(request)
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        log.warning("Webhook rejected: malformed client IP %r xff=%r", ip_str, request.headers.get("x-forwarded-for"))
+        return False
+    if any(ip in net for net in YOOKASSA_ALLOWED_NETS):
+        return True
+    log.warning("Webhook rejected: client IP %s not in YooKassa nets", ip_str)
     return False
 
 
@@ -2500,6 +2527,11 @@ async def qc_report(task_id: str, request: Request, fmt: str = "txt", sid: Optio
     return StreamingResponse(io.BytesIO(report.encode("utf-8")), media_type="text/plain", headers={"Content-Disposition": _cd_header(f"QC_{base}.txt")})
 
 
+def _read_file_bytes(path: str) -> bytes:
+    with open(path, "rb") as f:
+        return f.read()
+
+
 def _read_output(task: Task) -> bytes:
     if not task.output_path or not os.path.exists(task.output_path):
         raise HTTPException(404, "Результат не найден")
@@ -2522,8 +2554,7 @@ async def download(task_id: str, request: Request, sid: Optional[str] = Cookie(N
 async def download_original(task_id: str, request: Request, sid: Optional[str] = Cookie(None)):
     task = _check_task(task_id, sid)
     if task.original_path and os.path.exists(task.original_path):
-        with open(task.original_path, "rb") as f:
-            data = f.read()
+        data = await asyncio.to_thread(_read_file_bytes, task.original_path)
     elif task.original_bytes:
         data = task.original_bytes
     else:
@@ -2658,6 +2689,37 @@ def _yk_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=timeout, follow_redirects=False)
 
 
+def _set_user_email(session_id: str, email: str) -> dict:
+    """Привязывает email к сессии. Не падает при дублях: email — метаданные, не ключ."""
+    today = datetime.now().date().isoformat()
+    info = {"email_set": False, "other_active_until": None, "sessions_with_email": 0}
+    with get_db() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO users (session_id, files_today, day, free_trials_used) VALUES (?, 0, ?, 0)",
+            (session_id, today),
+        )
+        conn.execute("UPDATE users SET email = ? WHERE session_id = ?", (email, session_id))
+        info["email_set"] = True
+        rows = conn.execute(
+            "SELECT unlimited_until FROM users WHERE email = ? AND session_id != ?",
+            (email, session_id),
+        ).fetchall()
+        info["sessions_with_email"] = len(rows)
+        now = datetime.now()
+        for r in rows:
+            v = r["unlimited_until"]
+            if not v:
+                continue
+            try:
+                until = datetime.fromisoformat(v)
+            except (ValueError, TypeError):
+                continue
+            if until > now:
+                info["other_active_until"] = v
+                break
+    return info
+
+
 async def _api_create_payment(email: str, sid: str) -> dict:
     payload = {
         "amount": {"value": PRICE_RUB, "currency": "RUB"},
@@ -2680,8 +2742,7 @@ async def _api_create_payment(email: str, sid: str) -> dict:
                     auth=(SHOP_ID, SECRET_KEY),
                     headers={"Idempotence-Key": idem},
                 )
-        except (httpx.ConnectTimeout, httpx.ConnectError, httpx.ReadTimeout,
-                httpx.WriteTimeout, httpx.PoolTimeout) as e:
+        except (httpx.HTTPError, OSError) as e:
             last_err = e
             log.warning("YooKassa network attempt %d/%d: %r", attempt, YOOKASSA_ATTEMPTS, e)
             if attempt < YOOKASSA_ATTEMPTS:
@@ -2706,7 +2767,13 @@ async def _api_create_payment(email: str, sid: str) -> dict:
                 "parameter": body.get("parameter"),
                 "http": r.status_code,
             })
-        data = r.json()
+        try:
+            data = r.json()
+        except Exception as e:
+            log.error("YooKassa non-JSON response %s: %s", r.status_code, r.text[:300])
+            raise HTTPException(502, detail={"message": "ЮKassa вернула некорректный ответ", "reason": str(e)[:200]})
+        if not isinstance(data, dict) or not data.get("id"):
+            raise HTTPException(502, detail={"message": "ЮKassa вернула неполный ответ", "reason": r.text[:300]})
         log.info("YooKassa created %s status=%s", data.get("id"), data.get("status"))
         return data
     log.error("YooKassa unreachable after %d attempts: %r", YOOKASSA_ATTEMPTS, last_err)
@@ -2770,7 +2837,7 @@ async def diag_version():
         _lines = _APP_LINES
     return {
         "ok": True,
-        "build": "diag-v4",
+        "build": "diag-v6",
         "file_lines": _lines,
         "features": {
             "api_create_payment": True,
@@ -2812,7 +2879,6 @@ async def diag_reset_trials(request: Request, token: str = "", email: str = "", 
 @app.get("/diag/db")
 async def diag_db(request: Request, token: str = ""):
     _require_diag(request, token)
-    import sqlite3
     info = {"cwd": os.getcwd()}
     try:
         with get_db() as conn:
@@ -2917,8 +2983,13 @@ async def create_payment(request: Request, response: Response, email: str = Form
     if not email or not _EMAIL_RE.match(email):
         raise HTTPException(400, detail={"message": "Укажите корректный email — он нужен для чека", "action": "email_required"})
     sid = ensure_sid(response, sid)
-    with get_db() as conn:
-        conn.execute("""INSERT INTO users (session_id, email, files_today, day, free_trials_used) VALUES (?, ?, 0, ?, 0) ON CONFLICT(session_id) DO UPDATE SET email = excluded.email""", (sid, email, datetime.now().date().isoformat()))
+    try:
+        email_info = await asyncio.to_thread(_set_user_email, sid, email)
+    except Exception as e:
+        log.warning("PAY email write failed for %s: %s", email, e)
+        email_info = {"email_set": False, "other_active_until": None, "sessions_with_email": 0}
+    if email_info.get("other_active_until"):
+        log.warning("PAY email %r already has active subscription on another session until %s", email, email_info["other_active_until"])
     _invalidate_user(sid)
     if await ais_unlimited(sid):
         raise HTTPException(400, "Подписка уже есть")
@@ -2931,7 +3002,10 @@ async def create_payment(request: Request, response: Response, email: str = Form
             old_url = None
         if old_url and getattr(old, "status", None) == "pending":
             log.info("Reusing pending payment %s for %s", existing_pid, sid)
-            return {"confirmation_url": old_url, "payment_id": existing_pid, "reused": True}
+            resp = {"confirmation_url": old_url, "payment_id": existing_pid, "reused": True}
+            if email_info.get("other_active_until"):
+                resp["email_note"] = f"На этот email уже есть активная подписка до {email_info['other_active_until'][:10]}. Оплата создаст новую подписку для текущей сессии."
+            return resp
     async with _payment_lock_obj:
         now = time.time()
         if _payment_locks.get(sid, 0) > now:
@@ -2939,12 +3013,22 @@ async def create_payment(request: Request, response: Response, email: str = Form
         _payment_locks[sid] = now + _PAYMENT_LOCK_TTL
         try:
             data = await _api_create_payment(email, sid)
-            pid = data["id"]
+            pid = data.get("id")
+            if not pid:
+                raise HTTPException(502, detail={"message": "ЮKassa не вернула id платежа"})
             await asyncio.to_thread(_insert_payment_row, pid, sid, data.get("status", "pending"))
             url = (data.get("confirmation") or {}).get("confirmation_url")
             if not url:
                 raise HTTPException(502, detail={"message": "ЮKassa не вернула ссылку на оплату"})
-            return {"confirmation_url": url, "payment_id": pid}
+            resp = {"confirmation_url": url, "payment_id": pid}
+            if email_info.get("other_active_until"):
+                resp["email_note"] = f"На этот email уже есть активная подписка до {email_info['other_active_until'][:10]}. Оплата создаст новую подписку для текущей сессии."
+            return resp
+        except HTTPException:
+            raise
+        except Exception as e:
+            log.exception("create_payment failed sid=%s: %r", sid, e)
+            raise HTTPException(502, detail={"message": "Не удалось создать платёж", "reason": str(e)[:300]})
         finally:
             _payment_locks.pop(sid, None)
 
