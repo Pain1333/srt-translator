@@ -1,4 +1,4 @@
-import io, os, re, json, uuid, time, copy, hashlib, logging, asyncio, ipaddress, socket
+import io, os, re, json, uuid, time, copy, hashlib, logging, asyncio, ipaddress, types, socket
 import contextlib, tempfile, unicodedata, random, importlib.util
 import sqlite3
 from collections import Counter, OrderedDict
@@ -28,10 +28,43 @@ from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from yookassa import Payment, Configuration
 
-from database import (
-    init_db, get_db, create_access_code, find_access_code,
-    mark_code_used, get_code_for_session,
-)
+from database import init_db, get_db
+
+try:
+    from database import (
+        create_access_code as _create_code_fs,
+        find_access_code as _find_code_fs,
+        mark_code_used as _mark_code_fs,
+        get_code_for_session as _code_for_session_fs,
+    )
+    _ACCESS_CODE_DB_OK = True
+except Exception:
+    _create_code_fs = _find_code_fs = _mark_code_fs = _code_for_session_fs = None
+    _ACCESS_CODE_DB_OK = False
+
+
+def create_access_code(session_id: str, email: str = "", days: int = 30) -> str:
+    if not _ACCESS_CODE_DB_OK or _create_code_fs is None:
+        raise RuntimeError("database.py не поддерживает коды доступа")
+    return _create_code_fs(session_id, email, days)
+
+
+def find_access_code(code: str):
+    if not _ACCESS_CODE_DB_OK or _find_code_fs is None:
+        raise RuntimeError("database.py не поддерживает коды доступа")
+    return _find_code_fs(code)
+
+
+def mark_code_used(code: str, used_by: str = "") -> bool:
+    if not _ACCESS_CODE_DB_OK or _mark_code_fs is None:
+        raise RuntimeError("database.py не поддерживает коды доступа")
+    return _mark_code_fs(code, used_by)
+
+
+def get_code_for_session(session_id: str):
+    if not _ACCESS_CODE_DB_OK or _code_for_session_fs is None:
+        raise RuntimeError("database.py не поддерживает коды доступа")
+    return _code_for_session_fs(session_id)
 try:
     with open(__file__, encoding="utf-8") as _lines_f:
         _APP_LINES = sum(1 for _ in _lines_f)
@@ -192,7 +225,7 @@ def _mark_gigachat_dead(reason: str, block_sec: int = 3600):
 
 FREE_TRIALS = 3
 UNLIMITED_DAYS = 30
-ACCESS_CODE_ENABLED = _clean_env("ACCESS_CODE_ENABLED", "1") == "1"
+ACCESS_CODE_ENABLED = _ACCESS_CODE_DB_OK and _clean_env("ACCESS_CODE_ENABLED", "1") == "1"
 ACCESS_CODE_DAYS = max(1, int(_clean_env("ACCESS_CODE_DAYS", str(UNLIMITED_DAYS))))
 PRICE_RUB = "299.00"
 MAX_FILES_PER_REQUEST = 5
@@ -469,9 +502,11 @@ async def _cleanup_payment_locks():
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    if not _ACCESS_CODE_DB_OK:
+        log.warning("database.py без таблицы access_codes — коды доступа отключены. Задеплойте новый database.py")
     _ensure_ip_trials_table()
     log.info("DB init. Yandex=%s (model=%s), Giga=%s, Pay=%s, batch=%d, conc=%d", bool(yandexgpt_client), YC_MODEL, bool(cloudru_client), PAYMENTS_ENABLED, YANDEX_BATCH_SIZE, YANDEX_CONCURRENCY)
-    tasks = [asyncio.create_task(_periodic_cache_cleanup()), asyncio.create_task(_cleanup_payment_locks()), asyncio.create_task(_keepalive_loop()), asyncio.create_task(_probe_gigachat()), asyncio.create_task(_gigachat_reprobe_loop())]
+    tasks = [asyncio.create_task(_periodic_cache_cleanup()), asyncio.create_task(_cleanup_payment_locks()), asyncio.create_task(_payments_reconcile_loop()), asyncio.create_task(_keepalive_loop()), asyncio.create_task(_probe_gigachat()), asyncio.create_task(_gigachat_reprobe_loop())]
     if os.getenv("TELEGRAM_BOT_TOKEN", "").strip():
         try:
             import telegram_bot
@@ -659,6 +694,26 @@ def _pending_payment_recent(session_id: str) -> Optional[str]:
             (session_id,),
         ).fetchone()
     return row["payment_id"] if row else None
+
+
+def _pending_payments_for_diag(limit: int = 20, sid: str = "") -> List[dict]:
+    """Pending-платежи для /diag/verify-payments: свежие сверху, опционально по sid."""
+    try:
+        limit = max(1, min(int(limit or 20), 100))
+    except (TypeError, ValueError):
+        limit = 20
+    with get_db() as conn:
+        if sid:
+            cur = conn.execute(
+                "SELECT payment_id, session_id, status, amount, created_at FROM payments WHERE status = 'pending' AND session_id = ? ORDER BY created_at DESC LIMIT ?",
+                (sid, limit),
+            )
+        else:
+            cur = conn.execute(
+                "SELECT payment_id, session_id, status, amount, created_at FROM payments WHERE status = 'pending' ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            )
+        return [dict(r) for r in cur.fetchall()]
 
 
 def _has_active_payment(session_id: str) -> bool:
@@ -2410,17 +2465,131 @@ def _mark_payment_succeeded(pid: str) -> None:
         conn.execute("UPDATE payments SET status='succeeded', updated_at=CURRENT_TIMESTAMP WHERE payment_id=?", (pid,))
 
 
-async def _verify_payment(pid, raise_on_error: bool = False):
-    """Запрос платежа в ЮKassa. При ошибке возвращает None (или пробрасывает
-    исключение, если raise_on_error=True — нужно вебхуку, чтобы отдать 503
-    и получить повторную доставку вместо потери активации)."""
+def _payments_by_email(email: str, limit: int = 20) -> List[dict]:
+    """Платежи сессий, к которым привязан этот email (любой статус, свежие первыми)."""
+    email = (email or "").strip().lower()
+    if not email:
+        return []
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT p.payment_id, p.session_id, p.status, p.amount, p.created_at "
+            "FROM payments p JOIN users u ON u.session_id = p.session_id "
+            "WHERE LOWER(u.email) = ? ORDER BY p.created_at DESC LIMIT ?",
+            (email, int(limit)),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _active_sessions_by_email(email: str) -> List[str]:
+    """Сессии с этим email, у которых подписка активна сейчас."""
+    email = (email or "").strip().lower()
+    if not email:
+        return []
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT session_id FROM users WHERE LOWER(email) = ? "
+            "AND unlimited_until IS NOT NULL AND unlimited_until > ?",
+            (email, datetime.now().isoformat()),
+        ).fetchall()
+    return [r["session_id"] for r in rows]
+
+
+YOOKASSA_VERIFY_TIMEOUT = max(2.0, float(_clean_env("YOOKASSA_VERIFY_TIMEOUT", "8")))
+PAYMENTS_RECONCILE_SEC = max(0, int(_clean_env("PAYMENTS_RECONCILE_SEC", "120")))
+
+
+def _recent_pending_payments(limit: int = 20) -> List[dict]:
+    """Свежие pending-платежи всех сессий (для автоперепроверки)."""
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT payment_id, session_id, amount, created_at FROM payments "
+            "WHERE status = 'pending' AND created_at > datetime('now', '-2 days') "
+            "ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+async def _api_get_payment(pid: str, timeout: Optional[float] = None):
+    """GET /payments/{id} напрямую через httpx с ОГРАНИЧЕННЫМ таймаутом.
+
+    Раньше здесь был SDK `Payment.find_one` без внешнего таймаута (10 с × 3 попытки),
+    из-за чего `/payment-success` и `/diag/verify-payments` висели до минуты.
+    Результат приведён к тем же атрибутам (.status/.amount/.metadata), которые
+    ожидают вебхук и страница успеха.
+    """
+    if not PAYMENTS_ENABLED:
+        return None
+    limit = timeout if timeout is not None else YOOKASSA_VERIFY_TIMEOUT
     try:
-        return await asyncio.to_thread(Payment.find_one, pid)
+        async with _yk_client() as client:
+            r = await client.get(f"{YOOKASSA_API}/payments/{pid}", auth=(SHOP_ID, SECRET_KEY), timeout=limit)
+        if r.status_code >= 400:
+            log.warning("Payment verify %s: HTTP %s", pid, r.status_code)
+            return None
+        data = r.json()
+        amount = data.get("amount") or {}
+        return types.SimpleNamespace(
+            id=data.get("id") or pid,
+            status=data.get("status"),
+            paid=data.get("paid"),
+            amount=types.SimpleNamespace(value=amount.get("value"), currency=amount.get("currency")),
+            metadata=data.get("metadata") or {},
+            confirmation=data.get("confirmation") or {},
+        )
+    except Exception as e:
+        log.warning("Payment verify %s: %s", pid, e)
+        return None
+
+
+async def _verify_payment(pid, raise_on_error: bool = False):
+    """Запрос платежа в ЮKassa с ограниченным таймаутом (см. `_api_get_payment`)."""
+    try:
+        res = await _api_get_payment(pid)
+        if res is None and raise_on_error:
+            raise RuntimeError(f"payment {pid} unavailable")
+        return res
     except Exception as e:
         log.warning("Payment verify %s: %s", pid, e)
         if raise_on_error:
             raise
         return None
+
+
+async def _payments_reconcile_loop():
+    """Самостоятельная сверка pending-платежей с ЮKassa.
+
+    Работает даже если HTTP-уведомления ЮKassa не настроены: раз в
+    PAYMENTS_RECONCILE_SEC проверяет свежие pending и активирует подписки.
+    """
+    while True:
+        await asyncio.sleep(max(30, PAYMENTS_RECONCILE_SEC))
+        if not PAYMENTS_ENABLED:
+            continue
+        try:
+            rows = await asyncio.to_thread(_recent_pending_payments, 20)
+        except Exception as e:
+            log.warning("reconcile: БД %s", e)
+            continue
+        if not rows:
+            continue
+        for row in rows:
+            pid = row.get("payment_id")
+            sess_id = row.get("session_id") or ""
+            if not pid or not sess_id:
+                continue
+            real = await _verify_payment(pid)
+            if real is None or getattr(real, "status", None) != "succeeded":
+                continue
+            amt = getattr(getattr(real, "amount", None), "value", None)
+            try:
+                if not amt or Decimal(str(amt)) != Decimal(PRICE_RUB):
+                    continue
+            except (InvalidOperation, ValueError):
+                continue
+            await aactivate_unlimited(sess_id)
+            await asyncio.to_thread(_mark_payment_succeeded, pid)
+            log.info("reconcile: платёж %s подтверждён, подписка активирована для %s", pid, sess_id)
 
 
 @app.get("/health")
@@ -3544,6 +3713,50 @@ async def diag_payments(request: Request, token: str = ""):
     }
 
 
+@app.get("/diag/verify-payments", include_in_schema=False)
+async def diag_verify_payments(request: Request, token: str = "", limit: int = 10, sid: str = ""):
+    """Ручная перепроверка pending-платежей: сверяет статус в ЮKassa и, если платёж
+    реально succeeded, активирует подписку (страховка от потерянного вебхука)."""
+    _require_diag(request, token)
+    if not PAYMENTS_ENABLED:
+        raise HTTPException(503)
+    rows_db = await asyncio.to_thread(_pending_payments_for_diag, limit, sid)
+    checked = 0
+    activated: List[str] = []
+    out_rows: List[dict] = []
+    for row in rows_db:
+        pid = row.get("payment_id")
+        sess_id = row.get("session_id") or ""
+        item = {
+            "payment_id": pid,
+            "status_real": None,
+            "status_db": row.get("status"),
+            "session_id": sess_id,
+            "amount": row.get("amount"),
+            "created_at": row.get("created_at"),
+            "activated": False,
+        }
+        checked += 1
+        try:
+            real = await _verify_payment(pid)
+            status_real = getattr(real, "status", None) if real is not None else None
+            item["status_real"] = status_real
+            if real is not None and status_real == "succeeded":
+                if not sess_id:
+                    raise ValueError("payments row has no session_id")
+                await aactivate_unlimited(sess_id)
+                await asyncio.to_thread(_mark_payment_succeeded, pid)
+                item["activated"] = True
+                item["status_db"] = "succeeded"
+                activated.append(pid)
+        except Exception as e:
+            item["error"] = repr(e)[:200]
+            log.warning("diag verify-payments %s failed: %s", pid, e)
+        out_rows.append(item)
+    log.info("diag verify-payments: checked=%d activated=%d", checked, len(activated))
+    return {"ok": True, "checked": checked, "activated": activated, "rows": out_rows}
+
+
 @app.post("/create-payment")
 @limiter.limit("5/minute")
 async def create_payment(request: Request, response: Response, email: str = Form(""), sid: Optional[str] = Cookie(None)):
@@ -3769,18 +3982,183 @@ async def redeem_code(request: Request, response: Response, code: str = Form("")
     return res
 
 
+@app.get("/pay-link")
+async def pay_link(sid: Optional[str] = Cookie(None)):
+    """Вернуть ссылку на последний неоплаченный платёж сессии (без шаблона).
+
+    _pending_payment_recent() возвращает только payment_id (str), поэтому
+    статус/created_at берём из таблицы payments, а confirmation_url — из ЮKassa
+    через _verify_payment() (в таблице ссылка не хранится).
+    """
+    if not PAYMENTS_ENABLED:
+        raise HTTPException(503, "Платежи не настроены")
+    if not sid:
+        raise HTTPException(400, detail={"message": "Нет сессии — откройте сайт заново", "action": "reload"})
+    pid = await asyncio.to_thread(_pending_payment_recent, sid)
+    if not pid:
+        raise HTTPException(404, detail={"message": "Нет активного платежа", "action": "create"})
+    status = "pending"
+    created_at = None
+    try:
+        row = await asyncio.to_thread(_fetch_payment_row, pid)
+        if row is not None:
+            status = row["status"] or status
+            created_at = row["created_at"]
+    except Exception as e:
+        log.warning("pay_link row lookup %s: %s", pid, e)
+    url = ""
+    try:
+        real = await _verify_payment(pid)
+        if real is not None:
+            url = getattr(getattr(real, "confirmation", None), "confirmation_url", "") or ""
+    except Exception as e:
+        log.warning("pay_link verify %s: %s", pid, e)
+        url = ""
+    return {"payment_id": pid, "status": status, "created_at": created_at, "url": url}
+
+
+@app.get("/pay", response_class=HTMLResponse, include_in_schema=False)
+async def pay_page(request: Request, response: Response, sid: Optional[str] = Cookie(None)):
+    """Самостоятельная страница оплаты: работает без index.html."""
+    sid = ensure_sid(response, sid)
+    url = ""
+    pid = ""
+    try:
+        pid = await asyncio.to_thread(_pending_payment_recent, sid) or ""
+    except Exception as e:
+        log.warning("pay_page lookup: %s", e)
+        pid = ""
+    if pid:
+        try:
+            real = await _verify_payment(pid)
+            if real is not None:
+                url = getattr(getattr(real, "confirmation", None), "confirmation_url", "") or ""
+        except Exception as e:
+            log.warning("pay_page verify %s: %s", pid, e)
+            url = ""
+    if url:
+        body = f'<div class="card"><p>Платёж <code>{pid}</code> уже создан.</p><p><a href="{url}" target="_blank" rel="noopener" style="word-break:break-all">{url}</a></p><p><button onclick="navigator.clipboard.writeText(\'{url}\')">Копировать ссылку</button> <a class="btn" href="{url}" target="_blank" rel="noopener">Открыть оплату</a></p><p class="hint">Не открывается? Отключите VPN, попробуйте другой браузер или скопируйте ссылку и открыть её на компьютере. Платёж уже создан — оплата по этой ссылке пройдёт.</p></div>'
+    else:
+        body = '<div class="card"><p>Активного платежа нет. Укажите email и создайте:</p><form id="f"><input id="e" type="email" placeholder="email" required><button type="submit">Создать платёж</button></form><div id="r" class="hint"></div></div><script>document.getElementById("f").onsubmit=async function(ev){ev.preventDefault();var r=document.getElementById("r");var fd=new FormData();fd.append("email",document.getElementById("e").value);r.textContent="Создаём…";try{var res=await fetch("/create-payment",{method:"POST",body:fd,credentials:"same-origin"});var d=await res.json().catch(function(){return {}});if(!res.ok){var dd=d.detail;r.textContent=(dd&&dd.message)||dd||("HTTP "+res.status);return;}location.reload();}catch(err){r.textContent="Сеть: "+err.message;}};</script>'
+    html = f'<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Оплата подписки</title><style>body{{font-family:-apple-system,sans-serif;max-width:640px;margin:0 auto;padding:20px;color:#1b2430}}.card{{background:#fff;border:1px solid #e3e8ef;border-radius:14px;padding:18px;margin-top:14px}}input{{width:100%;padding:12px;border:1px solid #e3e8ef;border-radius:10px;margin:8px 0;font-size:16px}}button,.btn{{display:inline-block;padding:12px 16px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-size:16px;font-weight:600;cursor:pointer;margin-top:8px;text-decoration:none}}.hint{{font-size:13px;color:#6b7785;margin-top:10px}}code{{background:#f5f7fb;padding:2px 6px;border-radius:6px}}</style></head><body><h1>Подписка «Безлимит» — {PRICE_RUB} ₽</h1>{body}<p class="hint"><a href="/">На главную</a></p></body></html>'
+    out = HTMLResponse(html)
+    return _apply_sid_cookie(out, sid)
+
+
+@app.get("/claim", include_in_schema=False)
+@limiter.limit("3/minute")
+async def claim_payments(request: Request, response: Response, email: str = "", sid: Optional[str] = Cookie(None)):
+    """Привязка оплаченной подписки к текущему браузеру по email.
+
+    Ищет платежи всех сессий с этим email и сверяет их с ЮKassa. Нашёл оплату —
+    активирует подписку здесь. Если подписка уже активна на другой сессии
+    (старая cookie) — переносит её через одноразовый код доступа.
+    """
+    sid = ensure_sid(response, sid)
+    email = (email or "").strip().lower()
+    if not email:
+        try:
+            with get_db() as conn:
+                row = conn.execute("SELECT email FROM users WHERE session_id = ?", (sid,)).fetchone()
+            email = ((row["email"] or "") if row is not None else "").strip().lower()
+        except Exception:
+            email = ""
+    if not email or not _EMAIL_RE.match(email):
+        return {"ok": False, "reason": "bad_email", "hint": "Добавьте к ссылке ?email=ваш@адрес"}
+    try:
+        await asyncio.to_thread(_set_user_email, sid, email)
+    except Exception as e:
+        log.warning("claim: email bind failed: %s", e)
+    unlimited = await ais_unlimited(sid)
+    activated: List[str] = []
+    transferred: List[str] = []
+    checked = 0
+    if PAYMENTS_ENABLED and not unlimited:
+        rows = await asyncio.to_thread(_payments_by_email, email, 20)
+        pids = [r["payment_id"] for r in rows if str(r.get("status") or "").lower() != "succeeded"]
+        checked = len(pids)
+        if pids:
+            try:
+                results = await asyncio.wait_for(
+                    asyncio.gather(*[_api_get_payment(p) for p in pids], return_exceptions=True),
+                    timeout=max(4.0, YOOKASSA_VERIFY_TIMEOUT + 3.0),
+                )
+            except asyncio.TimeoutError:
+                results = []
+            for real in results:
+                if isinstance(real, Exception) or real is None:
+                    continue
+                if getattr(real, "status", None) != "succeeded":
+                    continue
+                amt = getattr(getattr(real, "amount", None), "value", None)
+                try:
+                    if not amt or Decimal(str(amt)) != Decimal(PRICE_RUB):
+                        continue
+                except (InvalidOperation, ValueError):
+                    continue
+                await aactivate_unlimited(sid)
+                await asyncio.to_thread(_mark_payment_succeeded, getattr(real, "id", ""))
+                activated.append(getattr(real, "id", ""))
+                break
+        if not activated:
+            sources = await asyncio.to_thread(_active_sessions_by_email, email)
+            for src in sources:
+                if src == sid:
+                    continue
+                try:
+                    code = await asyncio.to_thread(create_access_code, src, email, UNLIMITED_DAYS)
+                    res = await asyncio.to_thread(redeem_code_sync, code, sid)
+                except Exception as e:
+                    log.warning("claim: transfer from %s failed: %s", src, e)
+                    continue
+                if res.get("ok"):
+                    transferred.append(src)
+                    break
+    unlimited = await ais_unlimited(sid)
+    code = ""
+    if unlimited:
+        try:
+            info = await asyncio.to_thread(_ensure_code_sync, sid)
+            code = str(info.get("code") or "")
+        except Exception:
+            code = ""
+    log.info("claim email=%s sid=%s unlimited=%s activated=%d transferred=%d",
+             email, sid, unlimited, len(activated), len(transferred))
+    return {
+        "ok": True,
+        "email": email,
+        "unlimited": unlimited,
+        "checked_payments": checked,
+        "activated": activated,
+        "transferred": transferred,
+        "access_code": code,
+        "trials_left": await atrials_left(sid),
+    }
+
+
 @app.get("/payment-success", response_class=HTMLResponse)
 async def payment_success(request: Request, response: Response, sid: Optional[str] = Cookie(None)):
     sid = sid or uuid.uuid4().hex
     if PAYMENTS_ENABLED and not await ais_unlimited(sid):
-        for pid in await asyncio.to_thread(_pending_payment_ids, sid):
-            real = await _verify_payment(pid)
-            if real and real.status == "succeeded":
-                amt = getattr(getattr(real, "amount", None), "value", None)
-                if amt:
+        pids = await asyncio.to_thread(_pending_payment_ids, sid)
+        if pids:
+            try:
+                results = await asyncio.wait_for(
+                    asyncio.gather(*[_verify_payment(p) for p in pids], return_exceptions=True),
+                    timeout=max(3.0, YOOKASSA_VERIFY_TIMEOUT + 2.0),
+                )
+            except asyncio.TimeoutError:
+                results = []
+                log.info("payment-success: проверка ЮKassa не уложилась в таймаут, страница отдана без активации")
+            for real in results:
+                if isinstance(real, Exception) or real is None:
+                    continue
+                if getattr(real, "status", None) == "succeeded":
+                    amt = getattr(getattr(real, "amount", None), "value", None)
                     try:
-                        if Decimal(str(amt)) == Decimal(PRICE_RUB):
+                        if amt and Decimal(str(amt)) == Decimal(PRICE_RUB):
                             await aactivate_unlimited(sid)
+                            await asyncio.to_thread(_mark_payment_succeeded, getattr(real, "id", ""))
                             break
                     except (InvalidOperation, ValueError):
                         pass
@@ -3788,6 +4166,47 @@ async def payment_success(request: Request, response: Response, sid: Optional[st
     resp = templates.TemplateResponse("success.html", {"request": request, "unlimited": unlimited})
     _apply_sid_cookie(resp, sid)
     return resp
+
+
+@app.get("/check", include_in_schema=False)
+async def check_payments(request: Request, response: Response, sid: Optional[str] = Cookie(None)):
+    """Быстрая проверка «я оплатил»: сверяет pending-платежи своей сессии с ЮKassa,
+    активирует подписку при succeeded и отдаёт JSON. Открывается как обычная ссылка."""
+    sid = ensure_sid(response, sid)
+    activated: List[str] = []
+    checked = 0
+    if PAYMENTS_ENABLED and not await ais_unlimited(sid):
+        pids = await asyncio.to_thread(_pending_payment_ids, sid)
+        checked = len(pids)
+        if pids:
+            try:
+                results = await asyncio.wait_for(
+                    asyncio.gather(*[_verify_payment(p) for p in pids], return_exceptions=True),
+                    timeout=max(3.0, YOOKASSA_VERIFY_TIMEOUT + 2.0),
+                )
+            except asyncio.TimeoutError:
+                results = []
+            for real in results:
+                if isinstance(real, Exception) or real is None:
+                    continue
+                if getattr(real, "status", None) == "succeeded":
+                    amt = getattr(getattr(real, "amount", None), "value", None)
+                    try:
+                        if amt and Decimal(str(amt)) == Decimal(PRICE_RUB):
+                            await aactivate_unlimited(sid)
+                            await asyncio.to_thread(_mark_payment_succeeded, getattr(real, "id", ""))
+                            activated.append(getattr(real, "id", ""))
+                            break
+                    except (InvalidOperation, ValueError):
+                        pass
+    unlimited = await ais_unlimited(sid)
+    return {
+        "ok": True,
+        "unlimited": unlimited,
+        "checked_payments": checked,
+        "activated": activated,
+        "trials_left": await atrials_left(sid),
+    }
 
 
 if __name__ == "__main__":
