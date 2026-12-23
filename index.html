@@ -1,0 +1,1550 @@
+{% extends "base.html" %}
+{% block title %}Переводчик субтитров — SRT, ASS, VTT, LRC{% endblock %}
+{% block header %}{% endblock %}
+
+{% block content %}
+
+<style>
+  .hero-container {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; padding: 40px 20px 20px; position: relative; max-width: 900px; margin: 0 auto;
+  }
+  .hero-logo {
+    width: 110px; height: 110px; margin-bottom: 24px; position: relative;
+    animation: floatLogo 4s ease-in-out infinite;
+    filter: drop-shadow(0 10px 25px rgba(59, 130, 246, 0.4));
+  }
+  .hero-logo svg { width: 100%; height: 100%; }
+  .hero-text {
+    font-family: 'Inter', -apple-system, sans-serif; display: flex; flex-direction: column;
+    align-items: center; gap: 8px; margin: 0; line-height: 1.1;
+  }
+  .text-line-1 {
+    font-size: clamp(32px, 8vw, 64px); font-weight: 900; text-transform: uppercase;
+    letter-spacing: -0.03em; color: var(--text);
+  }
+  .text-line-2 {
+    font-size: clamp(20px, 5vw, 32px); font-weight: 600; color: var(--muted); letter-spacing: -0.01em;
+  }
+  .text-line-3 {
+    font-size: clamp(28px, 7vw, 56px); font-weight: 900; text-transform: uppercase;
+    letter-spacing: -0.02em; background: linear-gradient(90deg, #3b82f6, #8b5cf6, #ec4899, #3b82f6);
+    background-size: 300% auto; -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    animation: textShimmer 4s linear infinite; margin-top: 4px; filter: drop-shadow(0 4px 12px rgba(139, 92, 246, 0.3));
+  }
+  @keyframes floatLogo {
+    0% { transform: translateY(0px); }
+    50% { transform: translateY(-8px); }
+    100% { transform: translateY(0px); }
+  }
+  @keyframes textShimmer { 0% { background-position: 0% center; } 100% { background-position: 300% center; } }
+
+  #previewCard { padding: 14px; }
+  .qc-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 12px; }
+  .qc-toolbar input[type="search"] { flex: 1 1 180px; min-width: 150px; margin: 0; padding: 10px 12px; font-size: 16px; }
+  .qc-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .qc-chip { border: 1px solid var(--border); background: var(--bg); color: var(--text); padding: 7px 11px; border-radius: 999px; font-size: 12px; cursor: pointer; font-weight: 600; }
+  .qc-chip.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .qc-list { display: flex; flex-direction: column; gap: 10px; }
+  .qc-item { border: 1px solid var(--border); border-radius: 12px; padding: 12px; background: var(--card); }
+  .qc-item.row-cps-fast { border-color: #fca5a5; background: rgba(239,68,68,0.06); }
+  .qc-item.row-duplicate { border-color: #fcd34d; background: rgba(245,158,11,0.07); }
+  .qc-item.row-untranslated { border-color: #f9a8d4; background: rgba(236,72,153,0.06); }
+  .qc-item.row-fallback { border-color: #c4b5fd; background: rgba(139,92,246,0.07); }
+  .qc-item.row-edited { box-shadow: 0 0 0 2px rgba(37,99,235,0.25); }
+  .qc-meta { display: flex; justify-content: space-between; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); margin-bottom: 6px; flex-wrap: wrap; }
+  .qc-num { font-weight: 700; color: var(--text); }
+  .qc-orig { font-size: 13px; color: var(--muted); line-height: 1.45; margin-bottom: 8px; white-space: pre-wrap; word-break: break-word; }
+  .qc-edit { width: 100%; min-height: 64px; padding: 10px 12px; font-size: 16px; line-height: 1.45; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); font-family: inherit; resize: vertical; margin: 0; }
+  .qc-flags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+  .qc-flag { font-size: 11px; padding: 2px 7px; border-radius: 999px; font-weight: 600; background: #eef2ff; color: #4338ca; }
+  .qc-flag.fast { background: #fee2e2; color: #b91c1c; }
+  .qc-flag.slow { background: #e0f2fe; color: #0369a1; }
+  .qc-flag.dup { background: #fef3c7; color: #92400e; }
+  .qc-flag.untr { background: #fce7f3; color: #9d174d; }
+  .qc-flag.fb { background: #ede9fe; color: #5b21b6; }
+  .qc-flag.gloss { background: #d1fae5; color: #065f46; }
+  .qc-flag.edited { background: #dbeafe; color: #1d4ed8; }
+  .qc-warn { font-size: 11px; color: #b45309; margin-top: 6px; }
+  .qc-pager { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 12px 0 4px; font-size: 13px; color: var(--muted); }
+  .qc-pager button { width: auto; margin: 0; padding: 8px 14px; font-size: 13px; border-radius: 10px; }
+  .qc-actions { position: sticky; bottom: 8px; z-index: 5; display: flex; gap: 8px; flex-wrap: wrap; background: var(--card); padding: 10px; border: 1px solid var(--border); border-radius: 14px; margin-top: 12px; backdrop-filter: blur(6px); }
+  .qc-actions button { flex: 1 1 140px; width: auto; margin: 0; }
+  .qc-top-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .qc-top-actions button { width: auto; margin: 0; padding: 8px 12px; font-size: 12px; }
+  .qc-hint { font-size: 12px; color: var(--muted); margin: 6px 0 10px; line-height: 1.45; }
+  .q-score { font-weight: 700; padding: 2px 8px; border-radius: 999px; font-size: 12px; }
+  .q-good { background: #d1fae5; color: #065f46; }
+  .q-mid { background: #fef3c7; color: #92400e; }
+  .q-bad { background: #fee2e2; color: #b91c1c; }
+  .qc-diff { margin-top: 8px; border: 1px dashed #bfdbfe; border-radius: 10px; padding: 8px 10px; background: rgba(37,99,235,0.05); font-size: 13px; line-height: 1.5; }
+  .qc-diff-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); font-weight: 700; margin-bottom: 5px; }
+  .qc-diff-line { display: flex; gap: 8px; align-items: baseline; margin: 3px 0; }
+  .qc-diff-tag { flex: 0 0 auto; font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 999px; }
+  .qc-diff-tag.before { background: #fee2e2; color: #b91c1c; }
+  .qc-diff-tag.after { background: #d1fae5; color: #065f46; }
+  .qc-diff-text { flex: 1 1 auto; white-space: pre-wrap; word-break: break-word; }
+  .qc-diff-text del { background: #fee2e2; color: #991b1b; text-decoration: line-through; border-radius: 3px; padding: 0 2px; }
+  .qc-diff-text ins { background: #d1fae5; color: #065f46; text-decoration: underline; border-radius: 3px; padding: 0 2px; }
+  .qc-diff-note { font-size: 11px; color: var(--muted); }
+  .qc-revert { width: auto; margin: 0; padding: 3px 9px; font-size: 11px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); color: var(--muted); cursor: pointer; }
+  .edit-badge { display: inline-block; padding: 1px 8px; border-radius: 999px; background: #dbeafe; color: #1d4ed8; font-size: 11px; font-weight: 700; margin-left: 6px; }
+  /* прогресс перевода */
+  .progress-wrap{margin-top:14px;}
+  .progress-bar{position:relative;height:10px;border-radius:999px;background:#e3e8ef;overflow:hidden;}
+  .progress-fill{height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#2563eb,#8b5cf6);transition:width .4s ease;}
+  .progress-fill.indeterminate{width:100%!important;background:linear-gradient(90deg,#2563eb,#8b5cf6,#2563eb);background-size:200% 100%;animation:progPulse 1.8s linear infinite;}
+  @keyframes progPulse{0%{background-position:0% 0}100%{background-position:200% 0}}
+  .progress-text{font-size:13px;color:var(--muted);text-align:center;margin-top:8px;}
+  .progress-stats{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px;font-size:12px;color:var(--muted);line-height:1.5;}
+  .progress-stats strong{color:var(--text);font-weight:700;}
+  .p-chip{background:#eef2ff;color:#4338ca;border-radius:999px;padding:1px 8px;font-size:11px;font-weight:600;}
+  .progress-log{margin-top:8px;display:flex;flex-direction:column;gap:2px;font-size:11px;color:var(--muted);max-height:84px;overflow:hidden;font-variant-numeric:tabular-nums;}
+</style>
+
+<div class="hero-container">
+  <div class="hero-logo">
+    <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="logoGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#2563eb" /><stop offset="100%" stop-color="#8b5cf6" />
+        </linearGradient>
+      </defs>
+      <rect width="100" height="100" rx="24" fill="url(#logoGrad)" />
+      <path d="M 25 40 L 75 40 M 25 55 L 60 55" stroke="white" stroke-width="6" stroke-linecap="round" />
+      <circle cx="72" cy="55" r="4" fill="white" />
+      <path d="M 76 24 L 78 30 L 84 32 L 78 34 L 76 40 L 74 34 L 68 32 L 74 30 Z" fill="#facc15" />
+    </svg>
+  </div>
+  <h1 class="hero-text">
+    <span class="text-line-1">Перевод</span>
+    <span class="text-line-2">ещё никогда не был таким</span>
+    <span class="text-line-3">чётким и понятным</span>
+  </h1>
+  <p style="margin-top:18px;font-size:15px;color:var(--muted);max-width:520px;line-height:1.5">
+    SRT · ASS · SSA · VTT · SUB · LRC. Три бесплатные попытки без регистрации — загрузите файл и увидите результат на своём видео.
+  </p>
+</div>
+
+<div class="benefits">
+  <div class="benefit"><div class="benefit-icon">🎨</div><div class="benefit-body"><h3>Стили ASS/SSA сохраняются</h3><p>Теги защищены от перевода и проверяются после него.</p></div></div>
+  <div class="benefit"><div class="benefit-icon">⏱️</div><div class="benefit-body"><h3>Retiming CPS</h3><p>Если перевод длинный — автоматически удлиняем тайминг.</p></div></div>
+  <div class="benefit"><div class="benefit-icon">📏</div><div class="benefit-body"><h3>Проверка длины</h3><p>Строки &gt;42 символов подсвечиваются (Netflix).</p></div></div>
+  <div class="benefit"><div class="benefit-icon">🎬</div><div class="benefit-body"><h3>Видео и аудио</h3><p>MP4, MOV, MP3 → Whisper → SRT → перевод.</p></div></div>
+</div>
+
+<!-- КАТАЛОГ УСЛУГ И ЦЕНЫ -->
+<div class="card" id="catalogCard">
+  <h3 style="font-size:16px;margin-bottom:12px;font-weight:700">📦 Услуги и цены</h3>
+  <div style="font-size:14px;line-height:1.55;margin-bottom:12px">
+    <p style="margin-bottom:8px">
+      <strong>Услуга:</strong> онлайн-перевод субтитров и текста (SRT, ASS/SSA, VTT, SUB, LRC), а также распознавание речи из видео и аудио с последующим переводом.
+    </p>
+    <p style="margin-bottom:6px;font-size:15px">
+      <strong>Тариф «Безлимит на 30 дней» — 299 ₽</strong>
+    </p>
+    <p style="font-size:12px;color:var(--muted)">
+      Фиксированная цена. Входит: до 5 файлов за раз, все форматы, сохранение стилей ASS/SSA, ретайминг CPS, 3 движка (YandexGPT, GigaChat, Гибрид), двуязычные субтитры, глоссарий до 10 терминов, предпросмотр с QC-подсветкой, QC-отчёт, видео/аудио → Whisper → перевод, авто-кодировки в UTF-8, кэш переводов 60 дней.
+    </p>
+  </div>
+
+  {% if unlimited %}
+    <div style="color:#10b981;font-weight:600;font-size:14px">✓ Подписка активна</div>
+    <div id="codeBox" style="margin-top:8px;font-size:13px;color:var(--muted)">
+      🔑 Код доступа для бота: <b id="codeVal" style="color:var(--text);letter-spacing:0.05em">…</b>
+      <span style="font-size:11px">— отправьте его боту командой <code>/code КОД</code></span>
+    </div>
+  {% elif payments_enabled %}
+    <div id="emailBlock" style="margin-bottom:10px;">
+      <input type="email" id="payEmail" required placeholder="Введите Email (для чека и доступа)" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:16px; text-align:center;">
+    </div>
+    <button id="payBtn" type="button" class="pay-btn">Оплатить подписку — 299 ₽</button>
+    <div id="payFallback" style="display:none;margin-top:12px"></div>
+  {% else %}
+    <div style="font-size:12px;color:var(--muted)">Онлайн-оплата временно недоступна.</div>
+  {% endif %}
+</div>
+
+<div id="historyCard" class="card" style="display:none">
+  <h3 style="font-size:15px;margin-bottom:12px;font-weight:600">📁 Недавние задачи</h3>
+  <div id="historyList" style="font-size:13px"></div>
+</div>
+
+{% if not unlimited %}
+<div class="trial-counter {% if trials_left == 1 %}low-trials{% endif %}" id="trialCounter">
+  {% if trials_left > 0 %}
+    Бесплатных попыток осталось: <strong id="trialsLeftStrong">{{ trials_left }} из {{ free_trials_total }}</strong>
+  {% else %}
+    <strong>Бесплатные попытки исчерпаны.</strong> Оформите подписку в блоке «Услуги и цены» выше.
+  {% endif %}
+</div>
+{% endif %}
+
+<form class="card" id="form" enctype="multipart/form-data">
+  <label class="drop" id="drop">
+    <strong>Выберите файлы субтитров</strong>
+    <span>или перетащите сюда (до {{ max_files }} файлов, каждый до 5 МБ)</span>
+    <input type="file" name="files" id="file" accept=".srt,.ass,.ssa,.vtt,.sub,.lrc" multiple required>
+  </label>
+  <div class="file-list" id="fileList"></div>
+
+  <div class="field">
+    <label class="text-label">Движок перевода</label>
+    <div class="engine-grid">
+      {% for key, label in engines.items() %}
+        {% set unavailable = (key == 'yandexgpt' and not yandexgpt_available) or (key == 'gigachat' and not gigachat_available) or (key == 'hybrid' and not (yandexgpt_available and gigachat_available)) %}
+        <label class="engine-option {% if key == 'yandexgpt' %}selected{% endif %} {% if unavailable %}disabled{% endif %}" data-engine="{{ key }}">
+          <input type="radio" name="engine" value="{{ key }}" {% if key == 'yandexgpt' %}checked{% endif %} {% if unavailable %}disabled{% endif %}>
+          <h4>{% if key == 'yandexgpt' %}🎯 YandexGPT{% elif key == 'gigachat' %}🧠 GigaChat{% else %}⚡ Гибрид{% endif %}</h4>
+          <p>{% if key == 'yandexgpt' %}Точность{% elif key == 'gigachat' %}Контекст{% else %}YandexGPT + GigaChat{% endif %}</p>
+        </label>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="field">
+    <label class="text-label" for="lang">Язык перевода</label>
+    <select name="target_lang" id="lang" required>
+      {% for code, name in languages.items() %}
+        <option value="{{ code }}" {% if code == 'en' %}selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+  </div>
+
+  <div class="field">
+    <label class="text-label" for="glossaryInput">Глоссарий (опционально)</label>
+    <textarea id="glossaryInput" placeholder="Один термин на строку: Stark → Старк&#10;Hogwarts → Хогвартс" rows="3"></textarea>
+    <small style="font-size:12px;color:var(--muted);display:block;margin-top:6px">До 10 пар. Если не заполнить — построим автоматически.</small>
+  </div>
+
+  <div class="field">
+    <label class="text-label" for="tone">Тон перевода</label>
+    <select name="tone" id="tone">
+      <option value="neutral" selected>Нейтральный</option>
+      <option value="formal">Официальный (на «вы»)</option>
+      <option value="informal">Разговорный (на «ты»)</option>
+      <option value="literary">Литературный</option>
+      <option value="kids">Для детей</option>
+    </select>
+  </div>
+
+  <div class="field">
+    <label class="text-label" for="outputFormat">Формат результата</label>
+    <select name="output_format" id="outputFormat" required>
+      <option value="original" selected>Как в оригинале</option>
+      <option value="txt">Только текст (.txt)</option>
+    </select>
+  </div>
+
+  <div class="checkbox-field">
+    <label>
+      <input type="checkbox" name="bilingual" id="bilingual" value="1">
+      <span>Двуязычные субтитры</span>
+    </label>
+    <small>Оригинал + перевод в каждой реплике</small>
+  </div>
+
+  <button type="submit" id="btn" {% if not unlimited and trials_left == 0 %}disabled{% endif %}>
+    {% if not unlimited and trials_left == 0 %}Оформите подписку{% else %}Перевести{% endif %}
+  </button>
+
+  <div class="progress-wrap" id="progressWrap">
+    <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+    <div class="progress-text" id="progressText">Подготовка…</div>
+    <div class="progress-stats" id="progressStats"></div>
+    <div class="progress-log" id="progressLog"></div>
+    <div style="text-align:center;margin-top:10px">
+      <button type="button" id="cancelBtn" style="display:none;width:auto;padding:6px 16px;font-size:12px;background:#dc2626">Отменить</button>
+    </div>
+  </div>
+  <div class="status" id="status"></div>
+  <div class="formats">
+    <code>.srt</code> <code>.ass</code> <code>.ssa</code> <code>.vtt</code> <code>.sub</code> <code>.lrc</code>
+  </div>
+</form>
+
+<div class="card">
+  <h3 style="font-size:15px;margin-bottom:8px;font-weight:600">🎬 Видео или аудио → субтитры</h3>
+  <p style="font-size:12px;color:var(--muted);margin-bottom:14px">Загрузите MP4, MOV, MKV, MP3 или WAV — распознаем речь через Whisper и переведём.</p>
+  <form id="videoForm" enctype="multipart/form-data">
+    <input type="file" id="videoFile" name="file" accept=".mp4,.mov,.mkv,.avi,.webm,.mp3,.wav,.m4a,.aac,.ogg,.flac" style="width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:var(--radius-sm);font-family:inherit; background:var(--bg); color:var(--text);">
+    <select name="videoLang" id="videoLang" style="margin-bottom:10px">
+      {% for code, name in languages.items() %}
+        <option value="{{ code }}" {% if code == 'en' %}selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="btn-primary" style="width:100%">Распознать и перевести</button>
+  </form>
+  <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
+    <label class="text-label" for="videoUrl" style="display:block;margin-bottom:6px;font-size:13px;color:var(--muted)">Или вставьте ссылку на видео (mp4, mp3, Rutube, YouTube)</label>
+    <input type="url" id="videoUrl" placeholder="https://..." style="width:100%;padding:10px;margin-bottom:10px;border:1px solid var(--border);border-radius:var(--radius-sm);font-family:inherit;background:var(--bg);color:var(--text);">
+    <button type="button" id="videoUrlBtn" class="btn-primary" style="width:100%">Скачать по ссылке и перевести</button>
+  </div>
+  <div id="videoStatus" style="font-size:13px;color:var(--muted);margin-top:10px"></div>
+</div>
+
+<div class="card" id="playerPreviewCard" style="display:none">
+  <h2 style="font-size:18px;margin-bottom:8px">Проверка на вашем видео</h2>
+  <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.5">
+    Выберите свой файл — субтитры наложатся поверх картинки. Видео <strong>не загружается на сервер</strong>, всё происходит в браузере. Лучше всего работает MP4.
+  </p>
+  <input type="file" id="previewVideoFile" accept="video/*" style="width:100%;padding:10px;margin-bottom:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg);color:var(--text);font-family:inherit">
+  <div style="background:#000;width:100%;aspect-ratio:16/9;border-radius:12px;overflow:hidden;position:relative">
+    <video id="previewVideo" controls playsinline style="width:100%;height:100%;display:block;object-fit:contain"></video>
+    <div id="previewVideoHint" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#cbd5e1;font-size:13px;text-align:center;padding:20px;pointer-events:none">
+      Выберите видеофайл, чтобы увидеть перевод поверх картинки
+    </div>
+  </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+    <button type="button" id="previewVideoClear" class="btn-secondary" style="width:auto;margin:0;padding:8px 14px;font-size:13px">Убрать видео</button>
+    <span style="font-size:12px;color:var(--muted);align-self:center">Правки из предпросмотра сразу попадают в субтитры</span>
+  </div>
+</div>
+
+<div class="card preview-card" id="previewCard" style="display:none">
+  <div class="preview-head">
+    <h2>Предпросмотр и правка</h2>
+    <div class="preview-stats" id="previewStats"></div>
+  </div>
+  <p class="qc-hint">Редактируйте перевод прямо в карточке. Правки сохраняются автоматически. Красная рамка — CPS/длина, жёлтая — дубликаты, розовая — непереведённое, фиолетовая — сбой движка.</p>
+
+  <div class="qc-top-actions">
+    <button type="button" id="undoBtn" class="qc-btn" disabled>↶ Отменить</button>
+    <button type="button" id="redoBtn" class="qc-btn" disabled>↷ Повторить</button>
+    <button type="button" id="nextProblemBtn" class="qc-btn">⚠ Следующая проблема</button>
+    <button type="button" id="qcHtmlBtn" class="qc-btn">📊 QC в браузере</button>
+    <button type="button" id="editLogBtn" class="qc-btn">📝 Журнал правок</button>
+    <button type="button" id="downloadOriginalBtn" class="qc-btn" style="display:none">📥 Скачать исходник</button>
+  </div>
+
+  <div class="qc-toolbar">
+    <input type="search" id="qcSearch" placeholder="Поиск по номеру, оригиналу или переводу…">
+  </div>
+
+  <div class="qc-chips" id="qcChips">
+    <button type="button" class="qc-chip active" data-filter="all">Все <span data-count="all"></span></button>
+    <button type="button" class="qc-chip" data-filter="issues">Проблемы <span data-count="issues"></span></button>
+    <button type="button" class="qc-chip" data-filter="untr">Не переведено / сбой <span data-count="untr"></span></button>
+    <button type="button" class="qc-chip" data-filter="cps">Длина / CPS <span data-count="cps"></span></button>
+    <button type="button" class="qc-chip" data-filter="dup">Дубли <span data-count="dup"></span></button>
+    <button type="button" class="qc-chip" data-filter="edited">Изменённые <span data-count="edited"></span></button>
+  </div>
+
+  <div id="qcList" class="qc-list"></div>
+
+  <div class="qc-pager">
+    <button type="button" id="qcPrev" class="btn-secondary" style="width:auto">← Назад</button>
+    <span id="qcPageInfo">—</span>
+    <button type="button" id="qcNext" class="btn-secondary" style="width:auto">Вперёд →</button>
+  </div>
+
+  <div class="qc-actions">
+    <button type="button" id="downloadAsIs" class="btn-secondary">Скачать как есть</button>
+    <button type="button" id="downloadWithEdits" class="btn-primary">Скачать с правками</button>
+  </div>
+
+  <div style="margin-top:12px;display:flex;gap:10px;align-items:center;font-size:13px;flex-wrap:wrap">
+    <label for="timeShift" style="font-weight:500">Сдвиг таймингов:</label>
+    <input type="number" id="timeShift" value="0" step="100" min="-60000" max="60000" style="width:120px;padding:8px 10px;font-size:16px">
+    <span style="color:var(--muted)">мс (отрицательное — раньше)</span>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const MAX_FILES = {{ max_files }};
+  const MAX_SIZE = 5 * 1024 * 1024;
+  const ALLOWED = /\.(srt|ass|ssa|vtt|sub|lrc)$/i;
+  const HISTORY_KEY = 'subtitle_task_history_v1';
+  const PAGE_SIZE = 40;
+  const FREE_TRIALS_TOTAL = {{ free_trials_total|default(3) }};
+
+  const $ = id => document.getElementById(id);
+  const drop = $('drop'), fileInput = $('file'), fileList = $('fileList');
+  const form = $('form'), btn = $('btn'), status = $('status');
+  const progressWrap = $('progressWrap'), progressFill = $('progressFill'), progressText = $('progressText');
+  const payBtn = $('payBtn'), cancelBtn = $('cancelBtn');
+  const previewCard = $('previewCard'), previewStats = $('previewStats');
+  const qcList = $('qcList'), qcSearch = $('qcSearch'), qcPrev = $('qcPrev'), qcNext = $('qcNext'), qcPageInfo = $('qcPageInfo');
+  const downloadAsIs = $('downloadAsIs'), downloadWithEdits = $('downloadWithEdits');
+  const undoBtn = $('undoBtn'), redoBtn = $('redoBtn'), nextProblemBtn = $('nextProblemBtn');
+  const qcHtmlBtn = $('qcHtmlBtn'), downloadOriginalBtn = $('downloadOriginalBtn');
+  const playerCard = $('playerPreviewCard'), previewVideo = $('previewVideo');
+  const previewVideoFile = $('previewVideoFile'), previewVideoHint = $('previewVideoHint'), previewVideoClear = $('previewVideoClear');
+  let previewVideoUrl = null, previewTrackUrl = null, previewTrackTimer = null;
+
+  let selected = [];
+  let currentTaskId = null;
+  let currentPreview = null;
+  let edits = {};
+  let editHistory = [];
+  let redoStack = [];
+  let filteredRows = [];
+  let currentFilter = 'all';
+  let currentSearch = '';
+  let currentPage = 0;
+  let currentProblemCursor = -1;
+
+  function updateTrialsUI(n) {
+    const counter = $('trialCounter');
+    if (!counter || typeof n !== 'number') return;
+    const strong = $('trialsLeftStrong');
+    if (n > 0) {
+      counter.classList.toggle('low-trials', n === 1);
+      if (strong) strong.textContent = `${n} из ${FREE_TRIALS_TOTAL}`;
+    } else {
+      counter.innerHTML = '<strong>Бесплатные попытки исчерпаны.</strong> Оформите подписку в блоке «Услуги и цены» выше.';
+      if (btn) { btn.disabled = true; btn.textContent = 'Оформите подписку'; }
+    }
+  }
+
+  const setDefaults = () => {
+    const saved = JSON.parse(localStorage.getItem('subsSettings') || '{}');
+    if (saved.engine) {
+      const radio = document.querySelector(`input[name="engine"][value="${saved.engine}"]`);
+      const option = radio?.closest('.engine-option');
+      if (radio && !radio.disabled && option && !option.classList.contains('disabled')) {
+        document.querySelectorAll('.engine-option').forEach(o => o.classList.remove('selected'));
+        radio.checked = true;
+        option.classList.add('selected');
+      } else {
+        const fallback = document.querySelector('input[name="engine"][value="yandexgpt"]');
+        if (fallback && !fallback.disabled) {
+          document.querySelectorAll('.engine-option').forEach(o => o.classList.remove('selected'));
+          fallback.checked = true;
+          fallback.closest('.engine-option').classList.add('selected');
+        }
+      }
+    }
+    if (saved.lang) $('lang').value = saved.lang;
+    if (saved.bilingual) $('bilingual').checked = true;
+  };
+  setDefaults();
+
+  const saveSettings = () => {
+    const engine = document.querySelector('input[name="engine"]:checked')?.value;
+    const lang = $('lang').value;
+    const bilingual = $('bilingual').checked;
+    localStorage.setItem('subsSettings', JSON.stringify({ engine, lang, bilingual }));
+  };
+  form.addEventListener('change', saveSettings);
+
+  document.querySelectorAll('.engine-option').forEach(opt => {
+    if (opt.classList.contains('disabled')) return;
+    opt.addEventListener('click', () => {
+      const input = opt.querySelector('input');
+      if (!input || input.disabled) return;
+      document.querySelectorAll('.engine-option').forEach(o => o.classList.remove('selected'));
+      opt.classList.add('selected');
+      input.checked = true;
+      saveSettings();
+    });
+  });
+
+  function renderList() {
+    fileList.style.display = selected.length ? 'block' : 'none';
+    fileList.innerHTML = selected.map((f, i) =>
+      `<div class="file-item"><span>${escapeHtml(f.name)} (${(f.size/1024).toFixed(1)} КБ)</span><span class="remove" data-i="${i}">✕</span></div>`
+    ).join('');
+    fileList.querySelectorAll('.remove').forEach(el => {
+      el.onclick = () => { selected.splice(+el.dataset.i, 1); renderList(); };
+    });
+  }
+
+  function addFiles(files) {
+    for (const f of files) {
+      if (selected.length >= MAX_FILES) { setStatus(`Максимум ${MAX_FILES}`, 'error'); break; }
+      if (!ALLOWED.test(f.name)) { setStatus(`${f.name}: неверный формат`, 'error'); continue; }
+      if (f.size > MAX_SIZE) { setStatus(`${f.name}: ${(f.size/1024/1024).toFixed(1)} МБ > 5 МБ`, 'error'); continue; }
+      selected.push(f);
+    }
+    renderList();
+  }
+
+  fileInput.addEventListener('change', () => addFiles(fileInput.files));
+  ['dragover','dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => {
+    e.preventDefault(); drop.classList.toggle('dragover', ev === 'dragover');
+  }));
+  drop.addEventListener('drop', e => addFiles(e.dataTransfer.files));
+
+  function setStatus(text, type) {
+    status.textContent = text || '';
+    status.className = 'status' + (type ? ' ' + type : '');
+  }
+  function setProgress(pct, text) {
+    progressFill.style.width = Math.min(100, Math.max(0, pct)) + '%';
+    if (text) progressText.textContent = text;
+  }
+  function setIndeterminate(on) {
+    progressFill.classList.toggle('indeterminate', on);
+  }
+
+  const progressStats = $('progressStats'), progressLog = $('progressLog');
+  const STAGE_LABEL = { queued: 'В очереди', parsing: 'Читаем файлы', translating: 'Переводим', building: 'Собираем результат', done: 'Готово', error: 'Ошибка' };
+  let progressLogRows = [];
+  let tickBase = null;
+  let tickTimer = null;
+
+  function fmtDur(sec) {
+    sec = Math.max(0, Math.round(Number(sec) || 0));
+    const m = Math.floor(sec / 60), s = sec % 60;
+    return m ? `${m}:${String(s).padStart(2, '0')}` : `${s} с`;
+  }
+
+  function stopTicker() {
+    if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+  }
+
+  function resetProgressDetail() {
+    stopTicker();
+    tickBase = null;
+    progressLogRows = [];
+    if (progressStats) progressStats.innerHTML = '';
+    if (progressLog) progressLog.innerHTML = '';
+  }
+
+  function pushProgressLog(text) {
+    if (!text) return;
+    if (progressLogRows[0] === text) return;
+    progressLogRows.unshift(text);
+    progressLogRows = progressLogRows.slice(0, 4);
+    if (progressLog) progressLog.innerHTML = progressLogRows.map(t => `<div>${escapeHtml(t)}</div>`).join('');
+  }
+
+  function renderProgressDetail(d) {
+    if (!progressStats) return;
+    const finished = d.stage === 'done' || d.stage === 'error' || d.status === 'done' || d.status === 'error';
+    tickBase = { at: Date.now(), elapsed: Number(d.elapsed || 0) };
+    if (!finished && !tickTimer) {
+      tickTimer = setInterval(() => {
+        const el = $('pElapsed');
+        if (el && tickBase) el.textContent = fmtDur((Date.now() - tickBase.at) / 1000 + tickBase.elapsed);
+      }, 1000);
+    }
+    if (finished) stopTicker();
+    const pct = d.total ? Math.min(100, Math.round((d.progress / d.total) * 100)) : 0;
+    const stage = STAGE_LABEL[d.stage] || (d.status === 'preparing' ? 'Читаем файлы' : (d.status === 'done' ? 'Готово' : 'Переводим'));
+    const parts = [`<span class="p-chip">${escapeHtml(stage)}</span>`];
+    if (d.total) parts.push(`<span><strong>${d.progress}</strong> / ${d.total} строк</span>`);
+    if (d.total) parts.push(`<span><strong>${pct}%</strong></span>`);
+    if (d.batches_total) parts.push(`<span>батч ${Math.min((d.batches_done || 0) + 1, d.batches_total)} из ${d.batches_total}</span>`);
+    if (d.files_total > 1) parts.push(`<span>файл ${Math.min((d.files_done || 0) + 1, d.files_total)} из ${d.files_total}</span>`);
+    if (d.current_file) parts.push(`<span>${escapeHtml(d.current_file)}</span>`);
+    parts.push(`<span id="pElapsed">${fmtDur(Number(d.elapsed || 0))}</span>`);
+    if (d.eta_seconds !== null && d.eta_seconds !== undefined) parts.push(`<span>осталось ~${fmtDur(d.eta_seconds)}</span>`);
+    else if (d.eta) parts.push(`<span>${escapeHtml(d.eta)}</span>`);
+    progressStats.innerHTML = parts.join('');
+    pushProgressLog(d.message);
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  /* ── Диф «Было → Стало» для правок ─────────────────── */
+  function _diffTokens(s) {
+    const str = String(s || '');
+    if (!str.trim()) return [];
+    if (!/\s/.test(str)) return Array.from(str);
+    return str.match(/\S+/g) || [];
+  }
+
+  function _diffOps(a, b) {
+    const n = a.length, m = b.length;
+    if (!n || !m || n * m > 250000) return null;
+    const dp = [];
+    for (let i = 0; i <= n; i++) dp.push(new Int32Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    const ops = [];
+    let i = 0, j = 0;
+    while (i < n && j < m) {
+      if (a[i] === b[j]) { ops.push(['=', a[i]]); i++; j++; }
+      else if (dp[i + 1][j] >= dp[i][j + 1]) { ops.push(['-', a[i]]); i++; }
+      else { ops.push(['+', b[j]]); j++; }
+    }
+    while (i < n) ops.push(['-', a[i++]]);
+    while (j < m) ops.push(['+', b[j++]]);
+    return ops;
+  }
+
+  function buildDiffInner(oldText, newText, idx) {
+    const olds = String(oldText == null ? '' : oldText);
+    const news = String(newText == null ? '' : newText);
+    const a = _diffTokens(olds), b = _diffTokens(news);
+    const charMode = a.length && b.length && !/\s/.test(olds) && !/\s/.test(news);
+    const sep = charMode ? '' : ' ';
+    const ops = _diffOps(a, b);
+    let before, after, changed;
+    if (!ops) {
+      before = escapeHtml(olds); after = escapeHtml(news);
+      changed = olds !== news;
+    } else {
+      const bParts = [], aParts = [];
+      for (const op of ops) {
+        if (op[0] === '=') { bParts.push(escapeHtml(op[1])); aParts.push(escapeHtml(op[1])); }
+        else if (op[0] === '-') bParts.push('<del>' + escapeHtml(op[1]) + '</del>');
+        else aParts.push('<ins>' + escapeHtml(op[1]) + '</ins>');
+      }
+      before = bParts.join(sep); after = aParts.join(sep);
+      changed = ops.some(op => op[0] !== '=');
+    }
+    const rev = idx != null
+      ? '<button type="button" class="qc-revert" data-revert="' + idx + '">↺ вернуть</button>' : '';
+    let html = '<div class="qc-diff-head"><span>Было → Стало</span>' + rev + '</div>' +
+      '<div class="qc-diff-line"><span class="qc-diff-tag before">Было</span><span class="qc-diff-text">' + before + '</span></div>' +
+      '<div class="qc-diff-line"><span class="qc-diff-tag after">Стало</span><span class="qc-diff-text">' + after + '</span></div>';
+    if (!changed) html += '<div class="qc-diff-note">Отличается только пробелами или порядком слов</div>';
+    return html;
+  }
+
+  function refreshEditedBadge() {
+    if (!previewStats) return;
+    const rows = (currentPreview && currentPreview.rows) || [];
+    const n = rows.filter(r => edits[r.index] !== undefined && edits[r.index] !== r.translated).length;
+    let el = previewStats.querySelector('#editedBadge');
+    if (!n) { if (el) el.remove(); return; }
+    if (!el) {
+      el = document.createElement('span');
+      el.id = 'editedBadge';
+      el.className = 'edit-badge';
+      previewStats.appendChild(el);
+    }
+    el.textContent = '✎ Изменено: ' + n;
+  }
+
+  function updateRowEditVisual(idx) {
+    const rows = (currentPreview && currentPreview.rows) || [];
+    const row = rows.find(x => x.index === idx);
+    const card = qcList ? qcList.querySelector('.qc-item[data-idx="' + idx + '"]') : null;
+    if (!row || !card) return;
+    const val = edits[idx];
+    const isEdited = val !== undefined && val !== row.translated;
+    card.classList.toggle('row-edited', isEdited);
+    const flagsBox = card.querySelector('.qc-flags');
+    const oldFlag = flagsBox ? flagsBox.querySelector('.qc-flag.edited') : null;
+    if (isEdited && flagsBox && !oldFlag) {
+      flagsBox.insertAdjacentHTML('beforeend', '<span class="qc-flag edited">✎ изменено</span>');
+    } else if (!isEdited && oldFlag) {
+      oldFlag.remove();
+    }
+    const diffBox = card.querySelector('.qc-diff');
+    if (isEdited) {
+      const html = buildDiffInner(row.translated || '', val, idx);
+      if (diffBox) diffBox.innerHTML = html;
+      else {
+        const ta = card.querySelector('.qc-edit');
+        const div = document.createElement('div');
+        div.className = 'qc-diff';
+        div.innerHTML = html;
+        if (ta) ta.insertAdjacentElement('afterend', div); else card.appendChild(div);
+      }
+    } else if (diffBox) {
+      diffBox.remove();
+    }
+    refreshEditedBadge();
+  }
+
+  function buildEditLogText() {
+    const rows = (currentPreview && currentPreview.rows) || [];
+    const changed = rows.filter(r => edits[r.index] !== undefined && edits[r.index] !== r.translated);
+    const lines = [
+      'ЖУРНАЛ ПРАВОК',
+      'Файл: ' + ((currentPreview && currentPreview.filename) || '—'),
+      'Изменено строк: ' + changed.length + ' из ' + rows.length,
+      'Дата: ' + new Date().toLocaleString('ru-RU'),
+      '='.repeat(60), ''
+    ];
+    for (const r of changed) {
+      lines.push('#' + (r.index + 1) + '  ' + (r.time || ''));
+      lines.push('БЫЛО : ' + (r.translated || ''));
+      lines.push('СТАЛО: ' + edits[r.index]);
+      lines.push('');
+    }
+    return lines.join('\n');
+  }
+
+  function downloadTextFile(name, text) {
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function downloadBlob(url, opts, forcedName) {
+    const res = await fetch(url, opts);
+    if (!res.ok) {
+      const e = await res.json().catch(() => ({}));
+      const msg = typeof e.detail === 'object' ? (e.detail.message || 'Не удалось скачать') : (e.detail || 'Не удалось скачать');
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const cd = res.headers.get('Content-Disposition') || '';
+    let filename = forcedName || 'translated';
+    const starMatch = cd.match(/filename\*=UTF-8''([^;]+)/);
+    if (starMatch) filename = decodeURIComponent(starMatch[1]);
+    else { const m = cd.match(/filename="([^"]+)"/); if (m) filename = m[1]; }
+    const objectUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objectUrl; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(objectUrl);
+  }
+
+  function renderSkeleton() {
+    previewCard.style.display = 'block';
+    playerCard.style.display = 'none';
+    qcList.innerHTML = Array.from({length: 5}).map(() => `
+      <div class="qc-item">
+        <div class="skeleton-line" style="width:40%;margin-bottom:8px"></div>
+        <div class="skeleton-line" style="width:80%;margin-bottom:8px"></div>
+        <div class="skeleton-line" style="width:100%;height:60px"></div>
+      </div>`).join('');
+    previewStats.innerHTML = `<div class="skeleton-line" style="width:200px;display:inline-block"></div>`;
+    qcPageInfo.textContent = '—';
+  }
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!selected.length) { setStatus('Выберите файлы', 'error'); return; }
+
+    resetQcState();
+    btn.disabled = true;
+    cancelBtn.style.display = 'inline-block';
+    setStatus('');
+    progressWrap.style.display = 'block';
+    setProgress(0, 'Загрузка…');
+    setIndeterminate(false);
+    resetProgressDetail();
+
+    try {
+      const engine = document.querySelector('input[name="engine"]:checked')?.value || 'yandexgpt';
+      const glossaryText = $('glossaryInput').value.trim();
+      const glossaryObj = {};
+      if (glossaryText) {
+        glossaryText.split('\n').forEach(line => {
+          const parts = line.split(/→|->|:/).map(s => s.trim());
+          if (parts.length >= 2 && parts[0] && parts[1]) glossaryObj[parts[0]] = parts[1];
+        });
+      }
+
+      const fd = new FormData();
+      selected.forEach(f => fd.append('files', f));
+      fd.append('target_lang', $('lang').value);
+      fd.append('output_format', $('outputFormat').value);
+      fd.append('bilingual', $('bilingual').checked ? '1' : '0');
+      fd.append('engine', engine);
+      fd.append('tone', $('tone')?.value || 'neutral');
+      fd.append('glossary_json', JSON.stringify(glossaryObj));
+
+      const res = await fetch('/start', { method: 'POST', body: fd, credentials: 'same-origin' });
+      if (!res.ok) {
+        const e = await res.json().catch(() => ({}));
+        const detail = e.detail;
+        const dmsg = (typeof detail === 'object' ? detail?.message : detail) || e.error || '';
+        if (res.status === 429) {
+          throw new Error('Сервер занят: сейчас идут другие переводы.' + (dmsg ? ' ' + dmsg : '') + ' Файлы не потеряны — нажмите «Перевести» через минуту.');
+        }
+        if (res.status === 503) {
+          throw new Error('Движок недоступен' + (dmsg ? ': ' + dmsg : '') + ' Выберите другой движок или повторите позже.');
+        }
+        if (typeof detail === 'object' && detail?.action === 'pay') {
+          const note = detail.note ? ` ${detail.note}` : '';
+          throw new Error(detail.message + note + ' Нажмите «Оплатить подписку» в блоке «Услуги и цены».');
+        }
+        throw new Error(dmsg || `HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      const { task_id, message, files_count, total_size_mb, trials_left } = data;
+      if (typeof trials_left === 'number') updateTrialsUI(trials_left);
+      currentTaskId = task_id;
+      const fileInfo = files_count ? ` · ${files_count} файл(ов), ${total_size_mb} МБ` : '';
+      setProgress(0, `${message || 'Разбираем'}${fileInfo}`);
+      renderSkeleton();
+
+      const es = new EventSource(`/progress/${task_id}`);
+      es.onmessage = async (ev) => {
+        let d; try { d = JSON.parse(ev.data); } catch { return; }
+        if (d.type && d.type !== "update") return;
+        if (typeof d.trials_left === 'number') updateTrialsUI(d.trials_left);
+
+        if (d.status === 'glossary') {
+          setIndeterminate(true);
+          setProgress(0, d.message || 'Строим глоссарий…');
+          renderProgressDetail(d);
+        } else if (d.status === 'translating' || d.status === 'preparing') {
+          setIndeterminate(false);
+          const pct = d.total ? (d.progress / d.total) * 100 : 0;
+          const label = d.message || `Переводим: ${d.progress}/${d.total}`;
+          setProgress(pct, label);
+          renderProgressDetail(d);
+        } else if (d.status === 'done') {
+          es.close();
+          setProgress(100, 'Готово!');
+          setIndeterminate(false);
+          renderProgressDetail(d);
+          cancelBtn.style.display = 'none';
+          await loadPreview(task_id);
+          saveTaskToHistory(task_id, selected.map(f => f.name).join(', '));
+          if (btn && !btn.textContent.includes('Оформите')) btn.disabled = false;
+        } else if (d.status === 'error') {
+          es.close();
+          setStatus(d.error || d.message || 'Ошибка', 'error');
+          setIndeterminate(false);
+          renderProgressDetail({ ...d, stage: 'error' });
+          cancelBtn.style.display = 'none';
+          if (btn && !btn.textContent.includes('Оформите')) btn.disabled = false;
+        }
+      };
+      es.onerror = () => { es.close(); setStatus('Соединение потеряно. Подождите 10–15 секунд и нажмите «Перевести» ещё раз — выбранные файлы не потеряны.', 'error'); cancelBtn.style.display = 'none'; if (btn) btn.disabled = false; };
+    } catch (err) {
+      let msg = err.message || 'Ошибка';
+      if (msg.includes('Failed to fetch') || msg.includes('NetworkError') || msg.includes('Load failed')) {
+        msg = 'Связь с сервером прервалась — похоже, приложение перезапускается или перегружено. Выбранные файлы не потеряны: подождите 10–15 секунд и нажмите «Перевести» ещё раз. Если повторяется — сервер занят другим переводом или не хватает памяти.';
+      }
+      setStatus(msg, 'error');
+      stopTicker();
+      cancelBtn.style.display = 'none';
+      if (btn && !btn.textContent.includes('Оформите')) btn.disabled = false;
+    }
+  });
+
+  cancelBtn.addEventListener('click', async () => {
+    if (!currentTaskId) return;
+    try {
+      await fetch(`/cancel/${currentTaskId}`, { method: 'POST', credentials: 'same-origin' });
+      setStatus('Отправлено на отмену…', '');
+    } catch (e) { setStatus('Не удалось отменить', 'error'); }
+  });
+
+  function saveTaskToHistory(taskId, filename) {
+    try {
+      let hist = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+      hist = hist.filter(h => h.id !== taskId);
+      hist.unshift({ id: taskId, filename, date: Date.now() });
+      hist = hist.slice(0, 10);
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(hist));
+      renderHistory();
+    } catch {}
+  }
+
+  function renderHistory() {
+    try {
+      const hist = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+      if (!hist.length) { $('historyCard').style.display = 'none'; return; }
+      $('historyCard').style.display = 'block';
+      $('historyList').innerHTML = hist.map(h => {
+        const d = new Date(h.date);
+        const dt = d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+        return `<div style="padding:8px 0;border-bottom:1px solid var(--border)"><a href="/preview/${h.id}" style="color:var(--accent);text-decoration:none;font-weight:500" onclick="return openHistory(event, '${h.id}')">${escapeHtml(h.filename)}</a> <span style="color:var(--muted);font-size:11px;margin-left:6px">${dt}</span></div>`;
+      }).join('');
+    } catch {}
+  }
+
+  window.openHistory = async (ev, taskId) => {
+    ev.preventDefault();
+    try {
+      const res = await fetch(`/preview/${taskId}`);
+      if (!res.ok) throw new Error('Задача истекла');
+      const data = await res.json();
+      currentTaskId = taskId;
+      loadEditsForTask(taskId);
+      renderPreview(data);
+      window.scrollTo({ top: previewCard.offsetTop - 20, behavior: 'smooth' });
+    } catch (e) { alert('Не удалось: ' + e.message); }
+    return false;
+  };
+  renderHistory();
+  restorePayFallback();
+
+  function editsKey(taskId) { return 'subtitle_edits_' + taskId; }
+
+  function loadEditsForTask(taskId) {
+    edits = {};
+    if (!taskId) return;
+    try {
+      const raw = localStorage.getItem(editsKey(taskId));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') edits = parsed;
+      }
+    } catch {}
+  }
+
+  function saveEditsLocal() {
+    if (!currentTaskId) return;
+    try {
+      if (Object.keys(edits).length) localStorage.setItem(editsKey(currentTaskId), JSON.stringify(edits));
+      else localStorage.removeItem(editsKey(currentTaskId));
+    } catch {}
+  }
+
+  function resetQcState() {
+    edits = {};
+    editHistory = [];
+    redoStack = [];
+    filteredRows = [];
+    currentFilter = 'all';
+    currentSearch = '';
+    currentPage = 0;
+    currentProblemCursor = -1;
+    currentPreview = null;
+    if (qcSearch) qcSearch.value = '';
+    document.querySelectorAll('#qcChips .qc-chip').forEach(ch => {
+      ch.classList.toggle('active', ch.dataset.filter === 'all');
+    });
+    updateUndoRedoBtns();
+    if (qcList) qcList.innerHTML = '';
+  }
+
+  function isProblemRow(r) {
+    return !!(
+      r.too_long || r.untranslated || r.fallback || r.duplicate ||
+      r.is_literal_dup || r.is_consecutive_dup || r.is_translation_dup ||
+      r.cps_flag === 'fast' || r.cps_flag === 'slow' ||
+      (r.warnings && r.warnings.length)
+    );
+  }
+
+  function isUntranslatedRow(r) {
+    return !!(r.untranslated || r.fallback || r.is_literal_dup);
+  }
+
+  function isCpsRow(r) {
+    return !!(r.too_long || r.cps_flag === 'fast');
+  }
+
+  function isDupRow(r) {
+    return !!(r.duplicate || r.is_consecutive_dup || r.is_translation_dup);
+  }
+
+  function rowMatchesFilter(r) {
+    if (currentFilter === 'issues') return isProblemRow(r);
+    if (currentFilter === 'untr') return isUntranslatedRow(r);
+    if (currentFilter === 'cps') return isCpsRow(r);
+    if (currentFilter === 'dup') return isDupRow(r);
+    if (currentFilter === 'edited') return edits[r.index] !== undefined && edits[r.index] !== r.translated;
+    return true;
+  }
+
+  function rowMatchesSearch(r) {
+    if (!currentSearch) return true;
+    const s = currentSearch.toLowerCase();
+    return String(r.index + 1).includes(s) ||
+      (r.original || '').toLowerCase().includes(s) ||
+      (r.translated || '').toLowerCase().includes(s) ||
+      (edits[r.index] || '').toLowerCase().includes(s);
+  }
+
+  function updateChipCounts() {
+    const rows = currentPreview?.rows || [];
+    const counts = {
+      all: rows.length,
+      issues: rows.filter(isProblemRow).length,
+      untr: rows.filter(isUntranslatedRow).length,
+      cps: rows.filter(isCpsRow).length,
+      dup: rows.filter(isDupRow).length,
+      edited: rows.filter(r => edits[r.index] !== undefined && edits[r.index] !== r.translated).length,
+    };
+    document.querySelectorAll('#qcChips [data-count]').forEach(el => {
+      const k = el.dataset.count;
+      el.textContent = counts[k] ? `(${counts[k]})` : '';
+    });
+    refreshEditedBadge();
+    updateDownloadLabel();
+  }
+
+  function editCount() {
+    const rows = currentPreview?.rows || [];
+    let n = 0;
+    for (const [k, v] of Object.entries(edits)) {
+      const row = rows.find(x => String(x.index) === String(k));
+      if (row && v !== row.translated) n++;
+    }
+    return n;
+  }
+  function updateDownloadLabel() {
+    if (!downloadWithEdits) return;
+    const n = editCount();
+    downloadWithEdits.textContent = n ? `Скачать (${n} правок)` : 'Скачать с правками';
+  }
+
+  function applyFilters(resetPage = true) {
+    const rows = currentPreview?.rows || [];
+    filteredRows = rows.filter(r => rowMatchesFilter(r) && rowMatchesSearch(r));
+    if (resetPage) currentPage = 0;
+    const maxPage = Math.max(0, Math.ceil(filteredRows.length / PAGE_SIZE) - 1);
+    if (currentPage > maxPage) currentPage = maxPage;
+    updateChipCounts();
+    renderQcList();
+  }
+
+  function autoGrow(el) {
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = Math.max(64, el.scrollHeight) + 'px';
+  }
+
+  function flagsHtml(r) {
+    const flags = [];
+    if (r.retimed) flags.push(`<span class="qc-flag fast">⚡ ${r.cps_before}→${r.cps_after}</span>`);
+    else if (r.cps_flag === 'fast') flags.push(`<span class="qc-flag fast">⚡ CPS ${r.cps}</span>`);
+    else if (r.cps_flag === 'slow') flags.push(`<span class="qc-flag slow">🐢 CPS ${r.cps}</span>`);
+    if (r.wrapped) flags.push(`<span class="qc-flag fast">📏 ${r.max_line_before} → ${r.max_line_after}</span>`);
+    else if (r.too_long) flags.push(`<span class="qc-flag fast">📏 ${r.max_line} симв.</span>`);
+    if (r.fallback) flags.push(`<span class="qc-flag fb">сбой движка</span>`);
+    if (r.is_literal_dup) flags.push(`<span class="qc-flag untr">не переведено</span>`);
+    if (r.is_consecutive_dup || r.is_translation_dup) flags.push(`<span class="qc-flag dup">дубль</span>`);
+    if (r.glossary_applied) flags.push(`<span class="qc-flag gloss">📖 глоссарий</span>`);
+    if (edits[r.index] !== undefined && edits[r.index] !== r.translated) flags.push(`<span class="qc-flag edited">✎ изменено</span>`);
+    return flags.join('');
+  }
+
+  function renderQcList() {
+    if (!currentPreview) return;
+    const total = filteredRows.length;
+    const start = currentPage * PAGE_SIZE;
+    const pageRows = filteredRows.slice(start, start + PAGE_SIZE);
+
+    qcPageInfo.textContent = total
+      ? `${start + 1}–${Math.min(start + PAGE_SIZE, total)} из ${total}`
+      : 'Ничего не найдено';
+
+    qcPrev.disabled = currentPage <= 0;
+    qcNext.disabled = (start + PAGE_SIZE) >= total;
+
+    if (!pageRows.length) {
+      qcList.innerHTML = `<div class="qc-item" style="color:var(--muted);font-size:14px">По этому фильтру строк нет.</div>`;
+      return;
+    }
+
+    qcList.innerHTML = pageRows.map(r => {
+      let cls = '';
+      if (r.cps_flag === 'fast' || r.too_long) cls = 'row-cps-fast';
+      else if (r.fallback) cls = 'row-fallback';
+      else if (r.untranslated || r.is_literal_dup) cls = 'row-untranslated';
+      else if (r.duplicate || r.is_consecutive_dup || r.is_translation_dup) cls = 'row-duplicate';
+      const editedVal = edits[r.index];
+      const val = editedVal !== undefined ? editedVal : r.translated;
+      if (editedVal !== undefined && editedVal !== r.translated) cls += ' row-edited';
+
+      const warnHtml = (r.warnings && r.warnings.length)
+        ? `<div class="qc-warn">${escapeHtml(r.warnings.join('; '))}</div>` : '';
+
+      return `<div class="qc-item ${cls}" data-idx="${r.index}">
+        <div class="qc-meta">
+          <span class="qc-num">#${r.index + 1}</span>
+          <span>${escapeHtml(r.time || '')}</span>
+        </div>
+        <div class="qc-orig">${escapeHtml(r.original || '')}</div>
+        <textarea class="qc-edit" data-idx="${r.index}" rows="2">${escapeHtml(val)}</textarea>
+        ${editedVal !== undefined && editedVal !== r.translated ? '<div class="qc-diff">' + buildDiffInner(r.translated || '', editedVal, r.index) + '</div>' : ''}
+        <div class="qc-flags">${flagsHtml(r)}</div>
+        ${warnHtml}
+      </div>`;
+    }).join('');
+
+    qcList.querySelectorAll('.qc-edit').forEach(el => {
+      autoGrow(el);
+      let prevVal = el.value;
+      el.addEventListener('focus', () => { prevVal = el.value; });
+      el.addEventListener('input', () => {
+        const idx = parseInt(el.dataset.idx, 10);
+        const row = currentPreview.rows.find(x => x.index === idx);
+        if (!row) return;
+        if (el.value === row.translated) delete edits[idx];
+        else edits[idx] = el.value;
+        saveEditsLocal();
+        autoGrow(el);
+        updateRowEditVisual(idx);
+        updateChipCounts();
+      });
+      el.addEventListener('blur', () => {
+        if (prevVal !== el.value) {
+          pushEdit(el.dataset.idx, prevVal, el.value);
+          prevVal = el.value;
+        }
+      });
+      // Ctrl+Enter — перейти к следующей строке
+      el.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          const all = [...qcList.querySelectorAll('.qc-edit')];
+          const next = all[all.indexOf(el) + 1];
+          if (next) {
+            next.focus();
+            next.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          }
+        }
+      });
+    });
+  }
+
+  function pushEdit(idx, oldVal, newVal) {
+    editHistory.push({ idx: String(idx), oldVal, newVal });
+    if (editHistory.length > 60) editHistory.shift();
+    redoStack = [];
+    updateUndoRedoBtns();
+  }
+
+  function updateUndoRedoBtns() {
+    undoBtn.disabled = editHistory.length === 0;
+    redoBtn.disabled = redoStack.length === 0;
+  }
+
+  function setEditAndRefresh(idx, val) {
+    const row = currentPreview?.rows.find(x => x.index === +idx);
+    if (!row) return;
+    if (val === row.translated) delete edits[idx];
+    else edits[idx] = val;
+    saveEditsLocal();
+    const el = qcList.querySelector(`.qc-edit[data-idx="${idx}"]`);
+    if (el) {
+      el.value = val;
+      autoGrow(el);
+      const card = el.closest('.qc-item');
+      if (card) card.classList.toggle('row-edited', edits[idx] !== undefined);
+    }
+    updateRowEditVisual(+idx);
+    updateChipCounts();
+    schedulePreviewTrackRefresh();
+  }
+
+  undoBtn.addEventListener('click', () => {
+    if (!editHistory.length) return;
+    const e = editHistory.pop();
+    redoStack.push(e);
+    setEditAndRefresh(e.idx, e.oldVal);
+    updateUndoRedoBtns();
+  });
+
+  redoBtn.addEventListener('click', () => {
+    if (!redoStack.length) return;
+    const e = redoStack.pop();
+    editHistory.push(e);
+    setEditAndRefresh(e.idx, e.newVal);
+    updateUndoRedoBtns();
+  });
+
+  qcSearch.addEventListener('input', () => {
+    currentSearch = qcSearch.value.trim();
+    applyFilters(true);
+  });
+
+  document.querySelectorAll('#qcChips .qc-chip').forEach(ch => {
+    ch.addEventListener('click', () => {
+      document.querySelectorAll('#qcChips .qc-chip').forEach(x => x.classList.remove('active'));
+      ch.classList.add('active');
+      currentFilter = ch.dataset.filter;
+      applyFilters(true);
+    });
+  });
+
+  if (qcList) qcList.addEventListener('click', (e) => {
+    const btn = e.target.closest('.qc-revert');
+    if (!btn || !currentPreview) return;
+    const idx = parseInt(btn.dataset.revert, 10);
+    const row = currentPreview.rows.find(x => x.index === idx);
+    if (!row) return;
+    delete edits[idx];
+    saveEditsLocal();
+    const el = qcList.querySelector('.qc-edit[data-idx="' + idx + '"]');
+    if (el) { el.value = row.translated; autoGrow(el); }
+    updateRowEditVisual(idx);
+    updateChipCounts();
+    setStatus('Правка отменена', 'success');
+  });
+
+  qcPrev.addEventListener('click', () => {
+    if (currentPage > 0) { currentPage--; renderQcList(); }
+  });
+  qcNext.addEventListener('click', () => {
+    if ((currentPage + 1) * PAGE_SIZE < filteredRows.length) { currentPage++; renderQcList(); }
+  });
+
+  nextProblemBtn.addEventListener('click', () => {
+    const rows = currentPreview?.rows || [];
+    if (!rows.length) return;
+    let idx = rows.findIndex((r, i) => i > currentProblemCursor && isProblemRow(r));
+    if (idx === -1) {
+      currentProblemCursor = -1;
+      idx = rows.findIndex(r => isProblemRow(r));
+    }
+    if (idx === -1) { setStatus('Проблемных строк нет', 'success'); return; }
+    currentProblemCursor = idx;
+    const target = rows[idx];
+
+    currentFilter = 'all';
+    currentSearch = '';
+    qcSearch.value = '';
+    document.querySelectorAll('#qcChips .qc-chip').forEach(x => x.classList.toggle('active', x.dataset.filter === 'all'));
+    applyFilters(true);
+
+    const pos = filteredRows.findIndex(r => r.index === target.index);
+    if (pos >= 0) {
+      currentPage = Math.floor(pos / PAGE_SIZE);
+      renderQcList();
+      setTimeout(() => {
+        const el = qcList.querySelector(`.qc-item[data-idx="${target.index}"]`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 40);
+    }
+  });
+
+  function renderStats(s) {
+    const q = s.quality;
+    const qHtml = q && typeof q.score === 'number'
+      ? `<span class="q-score ${q.score >= 90 ? 'q-good' : q.score >= 70 ? 'q-mid' : 'q-bad'}">Качество ${q.score}/100 · ${escapeHtml(q.grade || '')}</span> · `
+      : '';
+    const cps = s.cps || {};
+    const preserved = [];
+    if (s.tags_before > 0) {
+      preserved.push(s.styles_preserved
+        ? `<span class="ok">🎨 Стили ASS: ${s.tags_before} → ${s.tags_after} ✓</span>`
+        : `<span class="warn">🎨 Стили ASS: ${s.tags_before} → ${s.tags_after} ⚠</span>`);
+    }
+    if (s.lrc_precision) preserved.push(`<span class="ok">⏱️ LRC: миллисекунды сохранены</span>`);
+    if (cps.retimed > 0) preserved.push(`<span class="ok">⏱️ Retimed: ${cps.retimed}</span>`);
+    if (cps.glossary_applied > 0) preserved.push(`<span class="ok">📖 Глоссарий: ${cps.glossary_applied}</span>`);
+
+    previewStats.innerHTML =
+      qHtml +
+      `Строк: <strong>${s.total}</strong> · ` +
+      (s.warnings ? `<span class="warn">Предупр.: <strong>${s.warnings}</strong></span>` : '<span class="ok">Без предупреждений</span>') +
+      (s.bilingual ? ' · <span class="badge">Двуязычный</span>' : '') +
+      (preserved.length ? '<br>' + preserved.join(' · ') : '');
+  }
+
+  function rowsToVtt(rows) {
+    const cues = rows.map((r, i) => {
+      const parts = String(r.time || '').split('→').map(s => s.trim());
+      if (parts.length !== 2) return '';
+      const toVtt = t => t.replace(',', '.');
+      const text = (edits[r.index] !== undefined ? edits[r.index] : r.translated) || '';
+      return `${i + 1}\n${toVtt(parts[0])} --> ${toVtt(parts[1])}\n${text}`;
+    }).filter(Boolean);
+    return 'WEBVTT\n\n' + cues.join('\n\n');
+  }
+
+  function renderPreviewTrack() {
+    if (!previewVideo || !currentPreview) return;
+    if (previewTrackUrl) { URL.revokeObjectURL(previewTrackUrl); previewTrackUrl = null; }
+    previewVideo.querySelectorAll('track').forEach(t => t.remove());
+    const vtt = rowsToVtt(currentPreview.rows || []);
+    if (!vtt.trim() || !previewVideo.src) return;
+    const track = document.createElement('track');
+    track.kind = 'subtitles';
+    track.label = 'Перевод';
+    track.srclang = 'ru';
+    track.default = true;
+    previewTrackUrl = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
+    track.src = previewTrackUrl;
+    track.addEventListener('load', () => { try { track.track.mode = 'showing'; } catch (e) {} });
+    previewVideo.appendChild(track);
+    setTimeout(() => { try { previewVideo.textTracks[0].mode = 'showing'; } catch (e) {} }, 60);
+  }
+
+  function schedulePreviewTrackRefresh() {
+    if (previewTrackTimer) clearTimeout(previewTrackTimer);
+    previewTrackTimer = setTimeout(renderPreviewTrack, 400);
+  }
+
+  function renderPreview(data) {
+    currentPreview = data;
+    previewCard.style.display = 'block';
+    playerCard.style.display = 'block';
+
+    renderPreviewTrack();
+
+    renderStats(data.stats || {});
+    downloadOriginalBtn.style.display = data.has_original ? 'inline-block' : 'none';
+    downloadWithEdits.style.display = data.editable ? '' : 'none';
+
+    currentFilter = 'all';
+    currentSearch = '';
+    currentPage = 0;
+    currentProblemCursor = -1;
+    if (qcSearch) qcSearch.value = '';
+    document.querySelectorAll('#qcChips .qc-chip').forEach(ch => {
+      ch.classList.toggle('active', ch.dataset.filter === 'all');
+    });
+
+    updateUndoRedoBtns();
+    applyFilters(true);
+    updateDownloadLabel();
+  }
+
+  async function loadPreview(taskId) {
+    try {
+      const res = await fetch(`/preview/${taskId}`);
+      if (!res.ok) throw new Error('Превью недоступно');
+      const data = await res.json();
+      loadEditsForTask(taskId);
+      renderPreview(data);
+      setStatus('Перевод готов. Проверьте и отредактируйте.', 'success');
+    } catch (err) { setStatus('Превью: ' + err.message, 'error'); }
+  }
+
+  const editLogBtn = document.getElementById('editLogBtn');
+  if (editLogBtn) editLogBtn.addEventListener('click', () => {
+    if (!currentPreview) { setStatus('Сначала переведите файл', 'error'); return; }
+    const rows = currentPreview.rows || [];
+    const n = rows.filter(r => edits[r.index] !== undefined && edits[r.index] !== r.translated).length;
+    if (!n) { setStatus('Правок пока нет — измените строку в карточке', 'error'); return; }
+    const base = (currentPreview.filename || 'subs').replace(/\.zip$/i, '');
+    downloadTextFile('edits_' + base + '.txt', buildEditLogText());
+    setStatus('Журнал правок скачан (' + n + ' строк)', 'success');
+  });
+
+  downloadAsIs.addEventListener('click', async () => {
+    if (!currentTaskId) return;
+    try { await downloadBlob(`/download/${currentTaskId}`); setStatus('Файл скачан.', 'success'); }
+    catch (err) { setStatus('Ошибка: ' + err.message, 'error'); }
+  });
+
+  downloadWithEdits.addEventListener('click', async () => {
+    if (!currentTaskId) return;
+    const timeShift = parseInt($('timeShift')?.value || '0', 10) || 0;
+    try {
+      const cleanEdits = {};
+      for (const [k, v] of Object.entries(edits)) {
+        const row = currentPreview?.rows.find(x => String(x.index) === String(k));
+        if (row && v !== row.translated) cleanEdits[k] = v;
+      }
+      await downloadBlob(`/download-with-edits/${currentTaskId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ edits: cleanEdits, time_shift_ms: timeShift }),
+      });
+      setStatus(`Скачано${Object.keys(cleanEdits).length ? ` (правок: ${Object.keys(cleanEdits).length})` : ''}${timeShift ? ` (сдвиг ${timeShift}мс)` : ''}.`, 'success');
+    } catch (err) { setStatus('Ошибка: ' + err.message, 'error'); }
+  });
+
+  qcHtmlBtn.addEventListener('click', () => {
+    if (!currentTaskId) return;
+    window.open(`/qc-report/${currentTaskId}?fmt=html`, '_blank');
+  });
+
+  downloadOriginalBtn.addEventListener('click', async () => {
+    if (!currentTaskId) return;
+    try { await downloadBlob(`/download-original/${currentTaskId}`); setStatus('Исходник скачан.', 'success'); }
+    catch (err) { setStatus('Ошибка: ' + err.message, 'error'); }
+  });
+
+  if (previewVideoFile) previewVideoFile.addEventListener('change', () => {
+    const f = previewVideoFile.files && previewVideoFile.files[0];
+    if (!f) return;
+    if (previewVideoUrl) URL.revokeObjectURL(previewVideoUrl);
+    previewVideoUrl = URL.createObjectURL(f);
+    previewVideo.src = previewVideoUrl;
+    if (previewVideoHint) previewVideoHint.style.display = 'none';
+    renderPreviewTrack();
+  });
+
+  if (previewVideoClear) previewVideoClear.addEventListener('click', () => {
+    if (previewVideoUrl) { URL.revokeObjectURL(previewVideoUrl); previewVideoUrl = null; }
+    if (previewTrackUrl) { URL.revokeObjectURL(previewTrackUrl); previewTrackUrl = null; }
+    if (previewVideo) { previewVideo.removeAttribute('src'); previewVideo.load(); previewVideo.querySelectorAll('track').forEach(t => t.remove()); }
+    if (previewVideoFile) previewVideoFile.value = '';
+    if (previewVideoHint) previewVideoHint.style.display = 'flex';
+  });
+
+  function restorePayFallback() {
+    try {
+      const raw = localStorage.getItem('payLink');
+      if (!raw) return;
+      const it = JSON.parse(raw);
+      if (!it || !it.url || Date.now() - it.ts > 6 * 3600 * 1000) return;
+      renderPayFallback(it.url, it.note);
+    } catch {}
+  }
+
+  async function tryEmbeddedPay(token) {
+    try {
+      if (!window.YooMoneyCheckoutWidget) {
+        await new Promise((res, rej) => {
+          const s = document.createElement('script');
+          s.src = 'https://yookassa.ru/checkout-widget/v1/checkout-widget.js';
+          s.onload = res; s.onerror = () => rej(new Error('widget script blocked'));
+          document.head.appendChild(s);
+        });
+      }
+      const widget = new window.YooMoneyCheckoutWidget({
+        confirmation_token: token,
+        return_url: window.location.origin + '/payment-success',
+        error_callback: (e) => console.warn('checkout widget', e),
+      });
+      const holder = $('payFallback');
+      holder.style.display = 'block';
+      holder.innerHTML = '<div id="payWidgetHolder" style="min-height:320px"></div>';
+      await widget.render('payWidgetHolder');
+      return true;
+    } catch (e) {
+      console.warn('embedded pay unavailable:', e);
+      return false;
+    }
+  }
+
+  function renderPayFallback(url, note) {
+    const box = $('payFallback');
+    if (!box || !url) return;
+    box.style.display = 'block';
+    try { localStorage.setItem('payLink', JSON.stringify({ url, note: note || '', ts: Date.now() })); } catch {}
+    box.innerHTML = `
+      <div style="font-size:13px;font-weight:700;margin-bottom:6px">Ссылка на оплату</div>
+      <div id="payFallbackUrl" style="font-size:12px;color:var(--muted);word-break:break-all;line-height:1.45">${escapeHtml(url)}</div>
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+        <button type="button" id="payOpenBtn" style="width:auto;flex:1 1 120px;padding:10px;font-size:13px">Открыть</button>
+        <button type="button" id="payCopyBtn" style="width:auto;flex:1 1 120px;padding:10px;font-size:13px">Копировать</button>
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin-top:8px;line-height:1.45">
+        Страница не открывается? Отключите VPN, попробуйте другой браузер или скопируйте ссылку и открыть её на компьютере. Платёж уже создан — оплата по этой ссылке пройдёт.
+      </div>
+      ${note ? `<div style="font-size:12px;color:#b45309;margin-top:6px">${escapeHtml(note)}</div>` : ''}`;
+    const open = $('payOpenBtn'), copy = $('payCopyBtn');
+    if (open) open.onclick = () => window.open(url, '_blank', 'noopener');
+    if (copy) copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(url); copy.textContent = 'Скопировано'; }
+      catch { copy.textContent = 'Не удалось'; }
+    };
+  }
+
+  if (payBtn) payBtn.addEventListener('click', async () => {
+    const email = $('payEmail')?.value.trim() || '';
+    if (email && !email.includes('@')) { alert('Проверьте email — он не похож на адрес.'); return; }
+    payBtn.disabled = true;
+    payBtn.textContent = 'Создаём платёж…';
+    try {
+      const fd = new FormData();
+      fd.append('email', email);
+      const res = await fetch('/create-payment', { method: 'POST', body: fd, credentials: 'same-origin' });
+      if (!res.ok) {
+        const e = await res.json().catch(() => ({}));
+        const d = e.detail;
+        let msg;
+        if (d && typeof d === 'object') {
+          msg = [d.message, d.reason && `Причина: ${d.reason}`, d.code && `Код: ${d.code}`, d.parameter && `Поле: ${d.parameter}`].filter(Boolean).join('\n');
+        } else if (typeof d === 'string') {
+          msg = d;
+        } else {
+          msg = e.error || `HTTP ${res.status}`;
+        }
+        throw new Error(msg);
+      }
+      const d = await res.json();
+      if (!d.confirmation_url && !d.confirmation_token) throw new Error('Сервер не вернул ссылку на оплату');
+      if (d.confirmation_token && d.confirmation_type === 'embedded') {
+        const embedded = await tryEmbeddedPay(d.confirmation_token);
+        if (embedded) { payBtn.disabled = false; payBtn.textContent = 'Оплатить подписку — 299 ₽'; return; }
+      }
+      if (d.confirmation_url) {
+        renderPayFallback(d.confirmation_url, d.email_note);
+        payBtn.textContent = 'Получить ссылку ещё раз';
+        payBtn.disabled = false;
+        window.location.href = d.confirmation_url;
+        return;
+      }
+      throw new Error('Нет ссылки на оплату');
+    } catch (err) {
+      alert(err.message);
+      payBtn.disabled = false;
+      payBtn.textContent = 'Оплатить подписку — 299 ₽';
+    }
+  });
+
+  $('videoForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = $('videoFile').files[0];
+    if (!f) { $('videoStatus').textContent = 'Выберите файл'; return; }
+    const fd = new FormData();
+    fd.append('file', f);
+    fd.append('target_lang', $('videoLang').value);
+    fd.append('engine', document.querySelector('input[name="engine"]:checked')?.value || 'yandexgpt');
+    $('videoStatus').textContent = 'Загружаем и распознаём (может занять минуту)…';
+
+    try {
+      const res = await fetch('/start-video', { method: 'POST', body: fd, credentials: 'same-origin' });
+      if (!res.ok) {
+        const e = await res.json().catch(() => ({}));
+        const msg = e.detail?.message || (typeof e.detail === 'string' ? e.detail : 'Ошибка');
+        throw new Error(msg);
+      }
+      const { task_id, info, trials_left } = await res.json();
+      if (typeof trials_left === 'number') updateTrialsUI(trials_left);
+      currentTaskId = task_id;
+      $('videoStatus').textContent = info + ' — переводим…';
+
+      const es = new EventSource(`/progress/${task_id}`);
+      es.onmessage = async (ev) => {
+        let d; try { d = JSON.parse(ev.data); } catch { return; }
+        if (typeof d.trials_left === 'number') updateTrialsUI(d.trials_left);
+        if (d.status === 'done') { es.close(); $('videoStatus').textContent = 'Готово!'; await loadPreview(task_id); }
+        else if (d.status === 'error') { es.close(); $('videoStatus').textContent = 'Ошибка: ' + (d.error || d.message); }
+        else if (d.status === 'glossary') { $('videoStatus').textContent = d.message || 'Строим глоссарий…'; }
+        else { $('videoStatus').textContent = (d.message || `Переводим: ${d.progress}/${d.total}`) + (d.eta ? ` · ≈${d.eta}` : ''); }
+      };
+    } catch (err) { $('videoStatus').textContent = 'Ошибка: ' + err.message; }
+  });
+
+  async function startVideoUrl() {
+    const btn = $('videoUrlBtn');
+    const urlEl = $('videoUrl');
+    const statusEl = $('videoStatus');
+    try {
+      if (btn) btn.disabled = true;
+      const url = (urlEl?.value || '').trim();
+      if (!url) { if (statusEl) statusEl.textContent = 'Вставьте ссылку на видео'; return; }
+      const fd = new FormData();
+      fd.append('url', url);
+      fd.append('target_lang', $('videoLang').value);
+      fd.append('engine', document.querySelector('input[name="engine"]:checked')?.value || 'yandexgpt');
+      fd.append('output_format', 'original');
+      fd.append('bilingual', '0');
+      if (statusEl) { statusEl.style.color = ''; statusEl.textContent = 'Скачиваем по ссылке…'; }
+      const res = await fetch('/start-video-url', { method: 'POST', body: fd, credentials: 'same-origin' });
+      if (!res.ok) {
+        const e = await res.json().catch(() => ({}));
+        const msg = e.detail?.message || (typeof e.detail === 'string' ? e.detail : ('HTTP ' + res.status));
+        if (statusEl) { statusEl.style.color = '#dc2626'; statusEl.textContent = msg; }
+        return;
+      }
+      const { task_id, info, trials_left } = await res.json();
+      if (typeof trials_left === 'number') updateTrialsUI(trials_left);
+      currentTaskId = task_id;
+      if (statusEl) { statusEl.style.color = ''; statusEl.textContent = info + ' — переводим…'; }
+      const es = new EventSource('/progress/' + task_id);
+      es.onmessage = async (ev) => {
+        let d; try { d = JSON.parse(ev.data); } catch { return; }
+        if (typeof d.trials_left === 'number') updateTrialsUI(d.trials_left);
+        if (d.status === 'done') { es.close(); if (statusEl) statusEl.textContent = 'Готово!'; await loadPreview(task_id); }
+        else if (d.status === 'error') { es.close(); if (statusEl) statusEl.textContent = 'Ошибка: ' + (d.error || d.message); }
+        else if (d.status === 'glossary') { if (statusEl) statusEl.textContent = d.message || 'Строим глоссарий…'; }
+        else { if (statusEl) statusEl.textContent = (d.message || ('Переводим: ' + d.progress + '/' + d.total)) + (d.eta ? ' · ≈' + d.eta : ''); }
+      };
+    } catch (err) {
+      const statusEl2 = $('videoStatus');
+      if (statusEl2) { statusEl2.style.color = '#dc2626'; statusEl2.textContent = 'Ошибка: ' + (err && err.message ? err.message : err); }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+  $('videoUrlBtn').addEventListener('click', startVideoUrl);
+
+  (async () => {
+    const box = document.getElementById('codeVal');
+    if (!box) return;
+    try {
+      const r = await fetch('/access-code', { credentials: 'same-origin' });
+      if (!r.ok) { box.textContent = '—'; return; }
+      const d = await r.json();
+      box.textContent = d.code || '—';
+    } catch { box.textContent = '—'; }
+  })();
+</script>
+{% endblock %}
