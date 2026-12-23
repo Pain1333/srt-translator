@@ -137,8 +137,8 @@ _UNTRANSLATED_WHITELIST_RE = re.compile(r"\b(?:Wi-?Fi|COVID|iPhone|iPad|Android|
 _SRT_TS_DOT_RE = re.compile(r"(\d{2}:\d{2}:\d{2})\.(\d{3})")
 _SPEAKER_PREFIX_RE = re.compile(r"^([A-ZА-ЯЁ][A-ZА-ЯЁ0-9 _\-]{1,30}):\s*(.+)$")
 _SPEAKER_BRACKET_RE = re.compile(r"^\[([A-ZА-ЯЁ][A-ZА-ЯЁ0-9 _\-]{1,30})\]\s*(.+)$")
-_NUM_LINE_RE = re.compile(r"^\s*[\[\(]?(\d+)[\]\)]?\s*[\.\)\:\]\-–—]?\s+(.+)$")
-_NUM_LINE_RE2 = re.compile(r"^\s*(\d+)\s*[\.\)\:\]\-–—]\s*(.+)$")
+_NUM_LINE_RE = re.compile(r"^\s*[\[\(]?(\d{1,4})[\]\)]?\s*[\.\)\:\-–—]\s+(.+)$")
+_NUM_LINE_RE2 = re.compile(r"^\s*(\d{1,4})\s*[\.\)\:\-–—]\s*(.+)$")
 _NOISE_RE = re.compile(r"^(вот|перевод|итого|примечан|note|translation|here)", re.I)
 
 SENTRY_DSN = _clean_env("SENTRY_DSN")
@@ -148,6 +148,7 @@ if SENTRY_DSN:
 SHOP_ID = _clean_env("YOOKASSA_SHOP_ID")
 SECRET_KEY = _clean_env("YOOKASSA_SECRET_KEY")
 YOOKASSA_WEBHOOK_SECRET = _clean_env("YOOKASSA_WEBHOOK_SECRET")
+DIAG_TOKEN = _clean_env("DIAG_TOKEN") or YOOKASSA_WEBHOOK_SECRET
 BASE_URL = _clean_env("BASE_URL", "http://localhost:8000").rstrip("/")
 PAYMENTS_ENABLED = bool(SHOP_ID and SECRET_KEY)
 DIAG_ENABLED = _clean_env("DIAG_ENABLED", "0") == "1"
@@ -186,7 +187,7 @@ if "alice" in _raw_yc_model.lower() and _clean_env("ALLOW_ALICE", "0") != "1":
 else:
     YC_MODEL = _raw_yc_model
 
-log.info("YandexGPT: key_len=%d key_prefix=%r folder=%r model=%r", len(YC_API_KEY), YC_API_KEY[:4], YC_FOLDER_ID, YC_MODEL)
+log.info("YandexGPT: key_len=%d folder=%r model=%r", len(YC_API_KEY), YC_FOLDER_ID, YC_MODEL)
 
 _SHARED_HTTP_CLIENT = None
 try:
@@ -256,7 +257,7 @@ ZIP_MAX_SIZE = 50 * 1024 * 1024
 MAX_VIDEO_SIZE = 100 * 1024 * 1024
 MAX_CONCURRENT_VIDEO_TASKS = max(1, int(_clean_env("MAX_CONCURRENT_VIDEO_TASKS", "1")))
 TASK_TTL = max(60, int(_clean_env("TASK_TTL", "300") or 300))
-MAX_TASKS = 5
+MAX_TASKS = 200
 MAX_CONCURRENT_TASKS_GLOBAL = max(1, int(_clean_env("MAX_CONCURRENT_TASKS_GLOBAL", "3") or 3))
 MAX_INPUT_LINES = max(500, int(_clean_env("MAX_INPUT_LINES", "5000")))
 PREVIEW_MAX_ROWS = max(500, int(_clean_env("PREVIEW_MAX_ROWS", "5000")))
@@ -274,6 +275,13 @@ CACHE_MEM_MAX = 10000
 USER_CACHE_TTL = 5.0
 
 GLOSSARY_MAX_TERMS = 10
+
+
+def _clean_term(value: str, limit: int = 200) -> str:
+    """Убирает перевод строки и управляющие символы: глоссарий идёт в промпт."""
+    v = "".join(ch for ch in str(value) if ch == " " or ch.isprintable() and ch not in "\r\n\t")
+    v = re.sub(r"\s{2,}", " ", v).strip()
+    return v[:limit]
 FREE_TRIALS_PER_IP = 3
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 CPS_MAX = 20.0
@@ -465,6 +473,8 @@ async def _probe_gigachat():
     try:
         await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "user", "content": "ping"}], max_tokens=1, temperature=0, timeout=GIGACHAT_PROBE_TIMEOUT), timeout=GIGACHAT_PROBE_TIMEOUT + 5)
         _gigachat_ok = True
+        _breaker_gigachat.record_success()
+        _breaker_hybrid.record_success()
         _gigachat_block_until = 0.0
         log.info("GigaChat probe OK")
     except Exception as e:
@@ -525,11 +535,11 @@ async def lifespan(app: FastAPI):
         log.warning("database.py без таблицы access_codes — коды доступа отключены. Задеплойте новый database.py")
     _ensure_ip_trials_table()
     log.info("DB init. Yandex=%s (model=%s), Giga=%s, Pay=%s, batch=%d, conc=%d", bool(yandexgpt_client), YC_MODEL, bool(cloudru_client), PAYMENTS_ENABLED, YANDEX_BATCH_SIZE, YANDEX_CONCURRENCY)
-    tasks = [asyncio.create_task(_periodic_cache_cleanup()), asyncio.create_task(_cleanup_payment_locks()), asyncio.create_task(_payments_reconcile_loop()), asyncio.create_task(_keepalive_loop()), asyncio.create_task(_probe_gigachat()), asyncio.create_task(_gigachat_reprobe_loop())]
+    tasks = [spawn(_periodic_cache_cleanup()), spawn(_cleanup_payment_locks()), spawn(_payments_reconcile_loop()), spawn(_keepalive_loop()), spawn(_probe_gigachat()), spawn(_gigachat_reprobe_loop())]
     if os.getenv("TELEGRAM_BOT_TOKEN", "").strip():
         try:
             import telegram_bot
-            _tg_task = asyncio.create_task(telegram_bot.bot_loop())
+            _tg_task = spawn(telegram_bot.bot_loop())
             tasks.append(_tg_task)
             log.info("Telegram bot: polling started")
         except Exception as _tg_e:
@@ -552,6 +562,17 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 templates = Jinja2Templates(directory="templates")
 app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    if IS_HTTPS:
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return resp
 
 
 @app.middleware("http")
@@ -582,6 +603,9 @@ def _get_user_readonly(session_id: Optional[str]) -> Optional[dict]:
             row = conn.execute("SELECT * FROM users WHERE session_id = ?", (session_id,)).fetchone()
         user = dict(row) if row else None
         _user_cache[session_id] = (user, now + USER_CACHE_TTL)
+        if len(_user_cache) > 5000:
+            for _k in list(_user_cache)[:1000]:
+                _user_cache.pop(_k, None)
         return user
     except Exception:
         return None
@@ -660,18 +684,68 @@ def _activate_days_sync(session_id: str, days: int) -> str:
     return until
 
 
+def _claim_payment(pid: str) -> bool:
+    """Атомарно переводит платёж в succeeded. True только при первом захвате."""
+    if not pid:
+        return False
+    try:
+        with get_db() as conn:
+            cur = conn.execute(
+                "UPDATE payments SET status='succeeded', updated_at=CURRENT_TIMESTAMP "
+                "WHERE payment_id=? AND status<>'succeeded'", (pid,))
+            return cur.rowcount == 1
+    except Exception as e:
+        log.warning("claim payment %s: %s", pid, e)
+        return False
+
+
+def _activate_for_payment(pid: str, sid: str, days: int = UNLIMITED_DAYS, force: bool = False) -> bool:
+    """Единая точка: платёж захватывается один раз, подписка продлевается.
+
+    force=True — восстановление: платёж уже мог быть помечен succeeded, но
+    подписка не выдана (сбой проверки в прошлом). Тогда захват не требуется.
+    """
+    if not sid:
+        return False
+    if not force and not _claim_payment(pid):
+        log.info("payment %s already claimed, skip activation for %s", pid, sid)
+        return False
+    try:
+        _activate_days_sync(sid, days)
+    except Exception as e:
+        log.warning("activate %s for %s: %s", pid, sid, e)
+        return False
+    _invalidate_user(sid)
+    log.info("Unlimited +%d days for %s (payment %s%s)", days, sid, pid, ", repair" if force else "")
+    return True
+
+
+def _mask_email(e: str) -> str:
+    e = (e or "").strip()
+    if "@" not in e:
+        return "***"
+    a, _, b = e.partition("@")
+    return (a[:1] + "***@" + b) if a else ("***@" + b)
+
+
 def _ensure_code_sync(session_id: str) -> dict:
     try:
         info = get_code_for_session(session_id)
         if info and info.get("code"):
-            return {"code": info.get("code"), "days": int(info.get("days") or ACCESS_CODE_DAYS), "used": False}
+            return {"code": info.get("code"), "days": int(info.get("days") or ACCESS_CODE_DAYS), "used": bool(info.get("used_at"))}
         email = ""
         with get_db() as conn:
             row = conn.execute("SELECT email FROM users WHERE session_id = ?", (session_id,)).fetchone()
             if row:
                 email = row["email"] or ""
         code = create_access_code(session_id, email, ACCESS_CODE_DAYS)
-        return {"code": code, "days": ACCESS_CODE_DAYS, "used": False}
+        used = False
+        try:
+            fresh = find_access_code(code)
+            used = bool(fresh and fresh.get("used_at"))
+        except Exception:
+            pass
+        return {"code": code, "days": ACCESS_CODE_DAYS, "used": used}
     except Exception as e:
         log.warning("Access code issue failed for %s: %s", session_id, e)
         return {"code": "", "days": ACCESS_CODE_DAYS, "used": False}
@@ -692,34 +766,20 @@ def redeem_code_sync(code: str, target_sid: str) -> dict:
     if row.get("used_at"):
         return {"ok": False, "reason": "used", "used_by": row.get("used_by")}
     days = int(row.get("days") or ACCESS_CODE_DAYS)
+    if not mark_code_used(row["code"], target_sid):
+        return {"ok": False, "reason": "used"}
     try:
         until = _activate_days_sync(target_sid, days)
     except Exception as e:
         log.warning("redeem activate failed: %s", e)
         return {"ok": False, "reason": "db"}
-    mark_code_used(row["code"], target_sid)
     log.info("Access code %s redeemed by %s (+%d days)", row["code"], target_sid, days)
     return {"ok": True, "days": days, "until": until, "code": row["code"]}
 
 
 def activate_unlimited(session_id: str):
-    until = (datetime.now() + timedelta(days=UNLIMITED_DAYS)).isoformat()
-    today = datetime.now().date().isoformat()
-    with get_db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT unlimited_until FROM users WHERE session_id = ?", (session_id,)).fetchone()
-        if row and row["unlimited_until"]:
-            try:
-                if datetime.fromisoformat(row["unlimited_until"]) > datetime.now():
-                    conn.execute("UPDATE users SET files_today = 0 WHERE session_id = ?", (session_id,))
-                    _invalidate_user(session_id)
-                    return
-            except ValueError:
-                pass
-        conn.execute("""INSERT INTO users (session_id, unlimited_until, files_today, day, free_trials_used) VALUES (?, ?, 0, ?, 0) ON CONFLICT(session_id) DO UPDATE SET unlimited_until = excluded.unlimited_until, files_today = 0""", (session_id, until, today))
-    _invalidate_user(session_id)
-    log.info("Unlimited activated for %s", session_id)
-
+    """Продлевает подписку на UNLIMITED_DAYS от текущего конца, не сбрасывая его."""
+    return _activate_days_sync(session_id, UNLIMITED_DAYS)
 
 def _pending_payment_recent(session_id: str) -> Optional[str]:
     """ID самого свежего pending-платежа за последние 15 минут (сравнение целиком в SQLite, без Python-часов)."""
@@ -952,6 +1012,7 @@ def _parse_numbered_lines(text: str, expected: int) -> Optional[List[str]]:
     started = False
     for ln in raw_lines:
         s = ln.strip()
+        s = re.sub(r"^\s*[\[\(](\d{1,4})[\]\)]\s*", r"\1. ", s)
         m = _NUM_LINE_RE.match(s) or _NUM_LINE_RE2.match(s)
         if m:
             num = int(m.group(1))
@@ -967,7 +1028,7 @@ def _parse_numbered_lines(text: str, expected: int) -> Optional[List[str]]:
             continue
         if not started:
             plain.append(s)
-    if len(by_num) == expected:
+    if len(by_num) == expected and set(by_num) == set(range(1, expected + 1)):
         return [by_num[i] for i in range(1, expected + 1)]
     if not by_num and len(plain) == expected:
         return plain
@@ -1737,6 +1798,16 @@ class Task:
 
 TASKS: Dict[str, Task] = {}
 
+_BG: "set" = set()
+
+
+def spawn(coro):
+    """Запускает фоновую задачу, удерживая сильную ссылку (GC не убьёт)."""
+    t = asyncio.create_task(coro)
+    _BG.add(t)
+    t.add_done_callback(_BG.discard)
+    return t
+
 
 def _cleanup_output(path: str):
     if path and os.path.exists(path):
@@ -2100,7 +2171,9 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
         chk = check_line(clean_t, max_chars)
         rti = retimed_info.get(id(ev))
         gloss_applied = bool(glossary) and any(s.lower() in originals[i].lower() and t.lower() in clean_t.lower() for s, t in (glossary or {}).items())
-        rows.append({"index": offset + i, "time": f"{_fmt_td(ev_start)} → {_fmt_td(ev_end)}", "original": originals[i], "translated": clean_t, "too_long": chk["too_long"], "max_line": chk["max_line"], "warnings": chk["warnings"], "cps": round(cps, 1), "cps_flag": "fast" if cps > CPS_MAX else ("slow" if cps < CPS_MIN else None), "cps_before": rti[0] if rti else None, "cps_after": rti[1] if rti else round(cps, 1), "untranslated": detect_untranslated(clean_t, target_lang) and not already_flags[i], "fallback": getattr(ev, "_fallback", False), "duplicate": False, "is_literal_dup": False, "is_consecutive_dup": False, "is_translation_dup": False, "retimed": rti is not None, "wrapped": getattr(ev, "_wrapped", None) is not None, "max_line_before": (getattr(ev, "_wrapped", None) or (chk["max_line"], chk["max_line"]))[0], "max_line_after": (getattr(ev, "_wrapped", None) or (chk["max_line"], chk["max_line"]))[1], "glossary_applied": gloss_applied, "already_target": already_flags[i], "duration_ms": round(dur_ms)})
+        sp = speaker_map.get(i)
+        row_translated = f"{sp}: {clean_t}" if (sp and ext not in (".vtt", ".ass", ".ssa")) else clean_t
+        rows.append({"index": offset + i, "time": f"{_fmt_td(ev_start)} → {_fmt_td(ev_end)}", "original": originals[i], "translated": row_translated, "too_long": chk["too_long"], "max_line": chk["max_line"], "warnings": chk["warnings"], "cps": round(cps, 1), "cps_flag": "fast" if cps > CPS_MAX else ("slow" if cps < CPS_MIN else None), "cps_before": rti[0] if rti else None, "cps_after": rti[1] if rti else round(cps, 1), "untranslated": detect_untranslated(clean_t, target_lang) and not already_flags[i], "fallback": getattr(ev, "_fallback", False), "duplicate": False, "is_literal_dup": False, "is_consecutive_dup": False, "is_translation_dup": False, "retimed": rti is not None, "wrapped": getattr(ev, "_wrapped", None) is not None, "max_line_before": (getattr(ev, "_wrapped", None) or (chk["max_line"], chk["max_line"]))[0], "max_line_after": (getattr(ev, "_wrapped", None) or (chk["max_line"], chk["max_line"]))[1], "glossary_applied": gloss_applied, "already_target": already_flags[i], "duration_ms": round(dur_ms)})
     _mark_duplicates(rows)
     task.progress = offset + len(events)
 
@@ -2131,18 +2204,18 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
 
 
 def compute_quality(rows, task=None) -> dict:
-    total = len(rows)
+    active = [r for r in rows if not r.get("already_target")]
+    total = len(active) or len(rows)
     if not total:
         return {"score": 0, "grade": "—", "total": 0,
                 "issues": {"too_long": 0, "cps_fast": 0, "untranslated": 0, "fallback": 0, "duplicates": 0}}
-    active = [r for r in rows if not r.get("already_target")]
     too_long = sum(1 for r in active if r.get("too_long"))
     cps_fast = sum(1 for r in active if r.get("cps_flag") == "fast")
     untr = sum(1 for r in active if r.get("untranslated") or r.get("is_literal_dup"))
     fb = sum(1 for r in active if r.get("fallback"))
     dup = sum(1 for r in active if r.get("is_consecutive_dup") or r.get("is_translation_dup"))
-    bad = too_long * 1.0 + cps_fast * 0.7 + untr * 1.0 + fb * 1.2 + dup * 0.5
-    score = max(0, min(100, round(100 * (1 - bad / total))))
+    penalty = too_long * 1.0 + cps_fast * 0.7 + untr * 1.0 + fb * 1.2 + dup * 0.5
+    score = max(0, 100 - round(penalty / max(1, total) * 100))
     if task is not None and not getattr(task, "styles_preserved", True):
         score = max(0, score - 5)
     grade = "отлично" if score >= 90 else "хорошо" if score >= 75 else "средне" if score >= 55 else "требует правки"
@@ -2597,6 +2670,21 @@ async def _api_get_payment(pid: str, timeout: Optional[float] = None):
     return None
 
 
+def _payment_matches(real, amount: str = PRICE_RUB) -> bool:
+    """Платёж succeeded, сумма совпадает и валюта RUB."""
+    try:
+        if real is None or getattr(real, "status", None) != "succeeded":
+            return False
+        amount_obj = getattr(real, "amount", None)
+        value = getattr(amount_obj, "value", None) if amount_obj is not None else None
+        currency = getattr(amount_obj, "currency", None) if amount_obj is not None else None
+        if value is None or str(currency or "").upper() != "RUB":
+            return False
+        return Decimal(str(value)) == Decimal(amount)
+    except (InvalidOperation, ValueError):
+        return False
+
+
 async def _verify_payment(pid, raise_on_error: bool = False):
     """Запрос платежа в ЮKassa с ограниченным таймаутом (см. `_api_get_payment`)."""
     try:
@@ -2634,15 +2722,9 @@ async def _payments_reconcile_loop():
             if not pid or not sess_id:
                 continue
             real = await _verify_payment(pid)
-            if real is None or getattr(real, "status", None) != "succeeded":
+            if not _payment_matches(real):
                 continue
-            amt = getattr(getattr(real, "amount", None), "value", None)
-            try:
-                if not amt or Decimal(str(amt)) != Decimal(PRICE_RUB):
-                    continue
-            except (InvalidOperation, ValueError):
-                continue
-            await aactivate_unlimited(sess_id)
+            await asyncio.to_thread(_activate_for_payment, pid, sess_id)
             await asyncio.to_thread(_mark_payment_succeeded, pid)
             log.info("reconcile: платёж %s подтверждён, подписка активирована для %s", pid, sess_id)
 
@@ -2656,7 +2738,7 @@ async def health():
 
 @app.get("/robots.txt", response_class=PlainTextResponse, include_in_schema=False)
 async def robots_txt():
-    return "\n".join(["User-agent: *", "Disallow: /health", "Disallow: /progress/", "Disallow: /download/", "Disallow: /download-with-edits/", "Disallow: /download-original/", "Disallow: /preview/", "Disallow: /yookassa-webhook/", "Disallow: /qc-report/", "Disallow: /cancel/", "", f"Sitemap: {BASE_URL}/sitemap.xml"])
+    return "\n".join(["User-agent: *", "Disallow: /health", "Disallow: /progress/", "Disallow: /download/", "Disallow: /download-with-edits/", "Disallow: /download-original/", "Disallow: /preview/", "Disallow: /yookassa-webhook/", "Disallow: /qc-report/", "Disallow: /cancel/", "Disallow: /pay", "Disallow: /my", "Disallow: /claim", "Disallow: /check", "Disallow: /payment-success", "Disallow: /access-code", "Disallow: /redeem-code", "Disallow: /diag/", "", f"Sitemap: {BASE_URL}/sitemap.xml"])
 
 
 @app.get("/sitemap.xml", include_in_schema=False)
@@ -2792,7 +2874,7 @@ async def start(request: Request, response: Response, files: List[UploadFile] = 
         parsed_g = json.loads(glossary_json) if glossary_json else {}
         if isinstance(parsed_g, dict):
             for k, v in parsed_g.items():
-                k_s, v_s = str(k).strip()[:100], str(v).strip()[:200]
+                k_s, v_s = _clean_term(k, 100), _clean_term(v, 200)
                 if k_s and v_s and len(user_glossary) < GLOSSARY_MAX_TERMS:
                     user_glossary[k_s] = v_s
     except Exception:
@@ -2808,7 +2890,10 @@ async def start(request: Request, response: Response, files: List[UploadFile] = 
         ext = "." + name.rsplit(".", 1)[-1].lower()
         if ext not in SUPPORTED_EXT:
             raise HTTPException(400, detail={"message": f"{name}: формат не поддерживается", "action": "replace_file"})
-        raw = await f.read()
+        raw = await f.read(MAX_FILE_SIZE + 1)
+        if len(raw) > MAX_FILE_SIZE:
+            mb = len(raw) / (1024 * 1024)
+            raise HTTPException(413, detail={"message": f"{name}: {mb:.1f} МБ, лимит {MAX_FILE_SIZE // (1024*1024)} МБ", "action": "replace_file"})
         if not raw:
             raise HTTPException(400, detail={"message": f"{name}: пустой файл", "action": "replace_file"})
         if len(raw) > MAX_FILE_SIZE:
@@ -2857,7 +2942,7 @@ async def start(request: Request, response: Response, files: List[UploadFile] = 
     if engine != requested:
         new_task.engine_substituted = True
     TASKS[task_id] = new_task
-    asyncio.create_task(translate_batch(task_id, files_data, target_lang, output_format, is_bilingual, engine))
+    spawn(translate_batch(task_id, files_data, target_lang, output_format, is_bilingual, engine))
     sid_left = await atrials_left(sid)
     ip_left = await aip_trials_left(request)
     trials_left = sid_left if sid_left is None else min(sid_left, ip_left)
@@ -2937,7 +3022,7 @@ async def start_video(request: Request, response: Response, file: UploadFile = F
     if engine != requested:
         new_task.engine_substituted = True
     TASKS[task_id] = new_task
-    asyncio.create_task(translate_batch(task_id, files_data, target_lang, output_format, bilingual in ("1", "true", "on"), engine))
+    spawn(translate_batch(task_id, files_data, target_lang, output_format, bilingual in ("1", "true", "on"), engine))
     sid_left = await atrials_left(sid)
     ip_left = await aip_trials_left(request)
     trials_left = sid_left if sid_left is None else min(sid_left, ip_left)
@@ -2993,15 +3078,32 @@ async def _download_url_to_file(url: str, dest_path: str, max_bytes: int) -> Tup
     ctype = ""
     total = 0
     try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-            async with client.stream("GET", url) as resp:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+            redirects = 0
+            while True:
+                _url_guard(url)
+                req = client.build_request("GET", url)
+                resp = await client.send(req, stream=True, follow_redirects=False)
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    redirects += 1
+                    await resp.aclose()
+                    if redirects > 4:
+                        raise HTTPException(400, detail={"message": "Слишком много редиректов", "action": "replace_link"})
+                    loc = str(resp.headers.get("location") or "")
+                    if not loc:
+                        raise HTTPException(502, detail={"message": "Редирект без Location"})
+                    url = str(httpx.URL(url).join(loc))
+                    continue
                 if resp.status_code >= 400:
+                    await resp.aclose()
                     raise HTTPException(502, f"Не удалось скачать: HTTP {resp.status_code}")
                 ctype = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
                 if not ctype.startswith(allowed_prefixes):
+                    await resp.aclose()
                     raise HTTPException(400, f"Ссылка не ведёт на видео или аудио ({ctype or 'unknown'})")
                 clen = resp.headers.get("content-length")
                 if clen and clen.isdigit() and int(clen) > max_bytes:
+                    await resp.aclose()
                     raise HTTPException(413, f"Видео больше {max_bytes // (1024 * 1024)} МБ")
                 with open(dest_path, "wb") as fh:
                     async for chunk in resp.aiter_bytes():
@@ -3009,8 +3111,11 @@ async def _download_url_to_file(url: str, dest_path: str, max_bytes: int) -> Tup
                             continue
                         total += len(chunk)
                         if total > max_bytes:
+                            await resp.aclose()
                             raise HTTPException(413, f"Видео больше {max_bytes // (1024 * 1024)} МБ")
                         fh.write(chunk)
+                await resp.aclose()
+                break
     except HTTPException:
         with contextlib.suppress(OSError):
             os.unlink(dest_path)
@@ -3198,7 +3303,7 @@ async def start_video_url(request: Request, response: Response, url: str = Form(
     if engine != requested:
         new_task.engine_substituted = True
     TASKS[task_id] = new_task
-    asyncio.create_task(translate_batch(task_id, files_data, target_lang, output_format, bilingual in ("1", "true", "on"), engine))
+    spawn(translate_batch(task_id, files_data, target_lang, output_format, bilingual in ("1", "true", "on"), engine))
     sid_left = await atrials_left(sid)
     ip_left = await aip_trials_left(request)
     trials_left = sid_left if sid_left is None else min(sid_left, ip_left)
@@ -3542,14 +3647,21 @@ async def _api_create_payment(email: str, sid: str) -> dict:
     })
 
 
+def _secrets_eq(a, b) -> bool:
+    try:
+        return bool(b) and compare_digest((a or "").encode("utf-8"), (b or "").encode("utf-8"))
+    except Exception:
+        return False
+
+
 def _require_diag(request: Request, token: Optional[str] = None) -> None:
     """Единая защита для всех /diag/* эндпоинтов."""
     if not DIAG_ENABLED:
         raise HTTPException(404)
     token = request.headers.get("x-diag-token") or token or request.query_params.get("token")
-    if not YOOKASSA_WEBHOOK_SECRET:
-        raise HTTPException(503, detail="YOOKASSA_WEBHOOK_SECRET is not set in env")
-    if not token or not compare_digest(token, YOOKASSA_WEBHOOK_SECRET):
+    if not DIAG_TOKEN:
+        raise HTTPException(503, detail="DIAG_TOKEN is not set in env")
+    if not token or not _secrets_eq(token, DIAG_TOKEN):
         raise HTTPException(403, detail="bad token")
 
 
@@ -3845,7 +3957,7 @@ async def diag_verify_payments(request: Request, token: str = "", limit: int = 1
             if real is not None and status_real == "succeeded":
                 if not sess_id:
                     raise ValueError("payments row has no session_id")
-                await aactivate_unlimited(sess_id)
+                await asyncio.to_thread(_activate_for_payment, pid, sess_id)
                 await asyncio.to_thread(_mark_payment_succeeded, pid)
                 item["activated"] = True
                 item["status_db"] = "succeeded"
@@ -3864,7 +3976,7 @@ async def create_payment(request: Request, response: Response, email: str = Form
     if not PAYMENTS_ENABLED:
         raise HTTPException(503, "Платежи не настроены")
     email = (email or "").strip().lower()
-    log.info("PAY email received: %r", email)
+    log.info("PAY email received: %r", _mask_email(email))
     if email and not _EMAIL_RE.match(email):
         raise HTTPException(400, detail={"message": "Проверьте email — он не похож на адрес", "action": "email_required"})
     sid = ensure_sid(response, sid)
@@ -3873,9 +3985,9 @@ async def create_payment(request: Request, response: Response, email: str = Form
         try:
             email_info = await asyncio.to_thread(_set_user_email, sid, email)
         except Exception as e:
-            log.warning("PAY email write failed for %s: %s", email, e)
+            log.warning("PAY email write failed for %s: %s", _mask_email(email), e)
     if email_info.get("other_active_until"):
-        log.warning("PAY email %r already has active subscription on another session until %s", email, email_info["other_active_until"])
+        log.warning("PAY email %r already has active subscription on another session until %s", _mask_email(email), email_info["other_active_until"])
     _invalidate_user(sid)
     if await ais_unlimited(sid):
         raise HTTPException(400, "Подписка уже есть")
@@ -3933,7 +4045,7 @@ async def yookassa_webhook(token: str, request: Request):
         raise HTTPException(503)
     if not _check_yookassa_ip(request):
         raise HTTPException(403, "IP not allowed")
-    if not YOOKASSA_WEBHOOK_SECRET or not compare_digest(token, YOOKASSA_WEBHOOK_SECRET):
+    if not YOOKASSA_WEBHOOK_SECRET or not _secrets_eq(token, YOOKASSA_WEBHOOK_SECRET):
         raise HTTPException(403, "Invalid token")
     try:
         body = await request.json()
@@ -3970,7 +4082,7 @@ async def yookassa_webhook(token: str, request: Request):
     meta_sid = (real.metadata or {}).get("session_id") if hasattr(real, "metadata") else None
     if meta_sid and meta_sid != row["session_id"]:
         raise HTTPException(400, "Metadata mismatch")
-    await aactivate_unlimited(row["session_id"])
+    await asyncio.to_thread(_activate_for_payment, pid, row["session_id"])
     await asyncio.to_thread(_mark_payment_succeeded, pid)
     return {"status": "ok"}
 
@@ -4196,9 +4308,14 @@ async def diag_activate(request: Request, token: str = "", payment_id: str = "",
     }
 
 
-@app.get("/claim", include_in_schema=False)
+@app.get("/claim", response_class=HTMLResponse, include_in_schema=False)
+async def claim_form():
+    return HTMLResponse("<!DOCTYPE html><html lang='ru'><head><meta charset='utf-8'><title>Восстановление доступа</title></head><body style='font-family:sans-serif;max-width:520px;margin:40px auto'><h1>Восстановление доступа</h1><p>Введите email, указанный при оплате.</p><form method='post' action='/claim'><input type='email' name='email' required style='width:100%;padding:12px;font-size:16px'><button type='submit' style='width:100%;padding:14px;margin-top:12px;font-size:16px'>Восстановить</button></form></body></html>")
+
+
+@app.post("/claim", include_in_schema=False)
 @limiter.limit("3/minute")
-async def claim_payments(request: Request, response: Response, email: str = "", sid: Optional[str] = Cookie(None)):
+async def claim_payments(request: Request, response: Response, email: str = Form(""), sid: Optional[str] = Cookie(None)):
     """Привязка оплаченной подписки к текущему браузеру по email.
 
     Ищет платежи всех сессий с этим email и сверяет их с ЮKassa. Нашёл оплату —
@@ -4239,18 +4356,28 @@ async def claim_payments(request: Request, response: Response, email: str = "", 
             for real in results:
                 if isinstance(real, Exception) or real is None:
                     continue
-                if getattr(real, "status", None) != "succeeded":
+                if not _payment_matches(real):
                     continue
-                amt = getattr(getattr(real, "amount", None), "value", None)
-                try:
-                    if not amt or Decimal(str(amt)) != Decimal(PRICE_RUB):
-                        continue
-                except (InvalidOperation, ValueError):
-                    continue
-                await aactivate_unlimited(sid)
+                await asyncio.to_thread(_activate_for_payment, getattr(real, "id", ""), sid)
                 await asyncio.to_thread(_mark_payment_succeeded, getattr(real, "id", ""))
                 activated.append(getattr(real, "id", ""))
                 break
+        if not activated:
+            try:
+                succ = await asyncio.to_thread(_payments_by_email, email, 10)
+                for rrow in succ:
+                    if str(rrow.get("status") or "").lower() != "succeeded":
+                        continue
+                    orow = await _verify_payment(rrow["payment_id"])
+                    if not _payment_matches(orow):
+                        continue
+                    if await asyncio.to_thread(_activate_for_payment, rrow["payment_id"], sid, force=True):
+                        activated.append(rrow["payment_id"])
+                        log.info("claim: восстановлена подписка по уже подтверждённому платежу %s", rrow["payment_id"])
+                        break
+            except Exception as e:
+                log.warning("claim: repair branch failed: %s", e)
+
         if not activated:
             sources = await asyncio.to_thread(_active_sessions_by_email, email)
             for src in sources:
@@ -4274,7 +4401,7 @@ async def claim_payments(request: Request, response: Response, email: str = "", 
         except Exception:
             code = ""
     log.info("claim email=%s sid=%s unlimited=%s activated=%d transferred=%d",
-             email, sid, unlimited, len(activated), len(transferred))
+             _mask_email(email), sid, unlimited, len(activated), len(transferred))
     return {
         "ok": True,
         "email": email,
@@ -4304,15 +4431,10 @@ async def payment_success(request: Request, response: Response, sid: Optional[st
             for real in results:
                 if isinstance(real, Exception) or real is None:
                     continue
-                if getattr(real, "status", None) == "succeeded":
-                    amt = getattr(getattr(real, "amount", None), "value", None)
-                    try:
-                        if amt and Decimal(str(amt)) == Decimal(PRICE_RUB):
-                            await aactivate_unlimited(sid)
-                            await asyncio.to_thread(_mark_payment_succeeded, getattr(real, "id", ""))
-                            break
-                    except (InvalidOperation, ValueError):
-                        pass
+                if _payment_matches(real):
+                    await asyncio.to_thread(_activate_for_payment, getattr(real, "id", ""), sid)
+                    await asyncio.to_thread(_mark_payment_succeeded, getattr(real, "id", ""))
+                    break
     unlimited = await ais_unlimited(sid)
     resp = templates.TemplateResponse("success.html", {"request": request, "unlimited": unlimited})
     _apply_sid_cookie(resp, sid)
@@ -4340,16 +4462,11 @@ async def check_payments(request: Request, response: Response, sid: Optional[str
             for real in results:
                 if isinstance(real, Exception) or real is None:
                     continue
-                if getattr(real, "status", None) == "succeeded":
-                    amt = getattr(getattr(real, "amount", None), "value", None)
-                    try:
-                        if amt and Decimal(str(amt)) == Decimal(PRICE_RUB):
-                            await aactivate_unlimited(sid)
-                            await asyncio.to_thread(_mark_payment_succeeded, getattr(real, "id", ""))
-                            activated.append(getattr(real, "id", ""))
-                            break
-                    except (InvalidOperation, ValueError):
-                        pass
+                if _payment_matches(real):
+                    await asyncio.to_thread(_activate_for_payment, getattr(real, "id", ""), sid)
+                    await asyncio.to_thread(_mark_payment_succeeded, getattr(real, "id", ""))
+                    activated.append(getattr(real, "id", ""))
+                    break
     unlimited = await ais_unlimited(sid)
     return {
         "ok": True,
