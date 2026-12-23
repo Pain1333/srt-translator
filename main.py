@@ -214,8 +214,21 @@ def _yc_model_uri() -> str:
 CLOUDRU_BASE_URL = _clean_env("CLOUDRU_BASE_URL", "https://foundation-models.api.cloud.ru/v1").rstrip("/")
 CLOUDRU_API_KEY = _clean_env("CLOUDRU_API_KEY")
 GIGACHAT_MODEL = _clean_env("GIGACHAT_MODEL", "GigaChat/GigaChat-2-Pro")
+
+
+def _normalize_gigachat_model(name: str) -> str:
+    """Cloud.ru требует префикс провайдера: 'GigaChat/GigaChat-4-708B-A41'."""
+    n = (name or "").strip()
+    if not n or "/" in n or n.startswith("gpt://"):
+        return n
+    if n.lower().startswith("gigachat"):
+        return f"GigaChat/{n}"
+    return n
+
+
+GIGACHAT_MODEL = _normalize_gigachat_model(GIGACHAT_MODEL)
 GIGACHAT_CONTEXT = int(_clean_env("GIGACHAT_CONTEXT", "3"))
-GIGACHAT_SORT = _clean_env("GIGACHAT_SORT", "price")
+GIGACHAT_SORT = _clean_env("GIGACHAT_SORT", "")
 GIGACHAT_TIMEOUT = max(5, int(_clean_env("GIGACHAT_TIMEOUT", "45")))
 GIGACHAT_POLISH_TIMEOUT = max(5, int(_clean_env("GIGACHAT_POLISH_TIMEOUT", str(GIGACHAT_TIMEOUT))))
 GIGACHAT_PROBE_TIMEOUT = max(5, int(_clean_env("GIGACHAT_PROBE_TIMEOUT", "25")))
@@ -225,7 +238,9 @@ GIGACHAT_REPROBE_SEC = max(0, int(_clean_env("GIGACHAT_REPROBE_SEC", "300")))
 cloudru_client = None
 if CLOUDRU_API_KEY:
     cloudru_client = AsyncOpenAI(api_key=CLOUDRU_API_KEY, base_url=CLOUDRU_BASE_URL, timeout=30.0, max_retries=0, http_client=_SHARED_HTTP_CLIENT)
-    log.info("GigaChat: model=%s url=%s", GIGACHAT_MODEL, CLOUDRU_BASE_URL)
+    log.info("GigaChat: model=%s url=%s sort=%r timeout=%d", GIGACHAT_MODEL, CLOUDRU_BASE_URL, GIGACHAT_SORT or None, GIGACHAT_TIMEOUT)
+    if GIGACHAT_SORT:
+        log.info("GigaChat: параметр provider.sort=%r отправляется в запросах; если Cloud.ru отвечает 400/404 — очистите GIGACHAT_SORT", GIGACHAT_SORT)
 
 _gigachat_ok = True
 _gigachat_block_until = 0.0
@@ -1312,7 +1327,7 @@ async def translate_gigachat_batch(texts: List[str], target_lang: str, context: 
         prompt = f"{ctx_block}{glossary_block}\nПереведи на язык «{LANGUAGES.get(target_lang, target_lang)}». Сохраняй стиль.{TONES.get(tone, '')}{force} Отвечай строго «1. <текст>».\n\n{numbered}"
         async with _giga_sem:
             try:
-                resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты переводчик субтитров."}, {"role": "user", "content": prompt}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}}), timeout=float(GIGACHAT_TIMEOUT))
+                resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты переводчик субтитров."}, {"role": "user", "content": prompt}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}} if GIGACHAT_SORT else None), timeout=float(GIGACHAT_TIMEOUT))
                 out = _parse_numbered_lines(resp.choices[0].message.content or "", len(_d_uniq))
                 if out is not None:
                     noop = sum(1 for a, b in zip(_d_uniq, out) if a.strip() == b.strip()) / max(1, len(_d_uniq))
@@ -1357,7 +1372,7 @@ async def translate_gigachat_polish_batch(originals: List[str], base_translation
             break
         async with _giga_sem:
             try:
-                resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты редактор субтитров."}, {"role": "user", "content": prompt}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}}), timeout=float(GIGACHAT_POLISH_TIMEOUT))
+                resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты редактор субтитров."}, {"role": "user", "content": prompt}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}} if GIGACHAT_SORT else None), timeout=float(GIGACHAT_POLISH_TIMEOUT))
                 out = _parse_numbered_lines(resp.choices[0].message.content or "", len(base_translations))
                 if out is not None:
                     _breaker_hybrid.record_success()
@@ -1395,7 +1410,7 @@ async def translate_hybrid(text: str, target_lang: str, context: Optional[List[s
     polish = f"Отредактируй перевод субтитра, сделай естественным.{TONES.get(tone, '')}{glossary_block}\nОригинал: {text}\nМашинный перевод: {base}"
     async with _giga_sem:
         try:
-            resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты редактор субтитров."}, {"role": "user", "content": polish}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}}), timeout=float(GIGACHAT_POLISH_TIMEOUT))
+            resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты редактор субтитров."}, {"role": "user", "content": polish}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}} if GIGACHAT_SORT else None), timeout=float(GIGACHAT_POLISH_TIMEOUT))
             out = (resp.choices[0].message.content or "").strip() or base
             _breaker_hybrid.record_success()
             await acache_set(text, "auto", target_lang, "hybrid", out, tone, glossary)
