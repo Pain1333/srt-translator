@@ -28,7 +28,7 @@ from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from yookassa import Payment, Configuration
 
-from database import init_db, get_db
+from database import init_db, get_db, redeem_code_atomic
 
 try:
     from database import (
@@ -132,7 +132,7 @@ for _path, _content in [
 
 ASS_TAG_RE = re.compile(r"\{\\[^}]*\}")
 BRACE_RE = re.compile(r"\{[^}]*\}")
-ASS_SECTION_RE = re.compile(r"^\[([A-Za-z0-9+]+)\]$")
+ASS_SECTION_RE = re.compile(r"^\[([^\]\r\n]{1,40})\]$")
 _UNTRANSLATED_WHITELIST_RE = re.compile(r"\b(?:Wi-?Fi|COVID|iPhone|iPad|Android|URL|HTTP|HTTPS|API|PDF|USB|HTML|CSS|JS|SEO|GPS|VPN|OK|DVD|TV|PC|ID|IT)\b", re.I)
 _SRT_TS_DOT_RE = re.compile(r"(\d{2}:\d{2}:\d{2})\.(\d{3})")
 _SPEAKER_PREFIX_RE = re.compile(r"^([A-ZА-ЯЁ][A-ZА-ЯЁ0-9 _\-]{1,30}):\s*(.+)$")
@@ -219,6 +219,7 @@ GIGACHAT_SORT = _clean_env("GIGACHAT_SORT", "price")
 GIGACHAT_TIMEOUT = max(5, int(_clean_env("GIGACHAT_TIMEOUT", "45")))
 GIGACHAT_POLISH_TIMEOUT = max(5, int(_clean_env("GIGACHAT_POLISH_TIMEOUT", str(GIGACHAT_TIMEOUT))))
 GIGACHAT_PROBE_TIMEOUT = max(5, int(_clean_env("GIGACHAT_PROBE_TIMEOUT", "25")))
+GIGACHAT_FATAL_BLOCK_SEC = max(300, int(_clean_env("GIGACHAT_FATAL_BLOCK_SEC", "21600")))
 GIGACHAT_REPROBE_SEC = max(0, int(_clean_env("GIGACHAT_REPROBE_SEC", "300")))
 
 cloudru_client = None
@@ -228,6 +229,7 @@ if CLOUDRU_API_KEY:
 
 _gigachat_ok = True
 _gigachat_block_until = 0.0
+_gigachat_fatal_reason = ""
 
 
 def _gigachat_available() -> bool:
@@ -259,6 +261,8 @@ MAX_CONCURRENT_VIDEO_TASKS = max(1, int(_clean_env("MAX_CONCURRENT_VIDEO_TASKS",
 TASK_TTL = max(60, int(_clean_env("TASK_TTL", "300") or 300))
 MAX_TASKS = 200
 MAX_CONCURRENT_TASKS_GLOBAL = max(1, int(_clean_env("MAX_CONCURRENT_TASKS_GLOBAL", "3") or 3))
+MAX_TASK_SECONDS = max(60, int(_clean_env("MAX_TASK_SECONDS", "3600") or 3600))
+CLAIM_ENABLED = _clean_env("CLAIM_ENABLED", "0") == "1"
 MAX_INPUT_LINES = max(500, int(_clean_env("MAX_INPUT_LINES", "5000")))
 PREVIEW_MAX_ROWS = max(500, int(_clean_env("PREVIEW_MAX_ROWS", "5000")))
 MAX_TRANSLATE_CALLS_PER_FILE = 1500
@@ -283,6 +287,7 @@ def _clean_term(value: str, limit: int = 200) -> str:
     v = re.sub(r"\s{2,}", " ", v).strip()
     return v[:limit]
 FREE_TRIALS_PER_IP = 3
+FREE_TRIALS_ANON_PER_DAY = max(1, int(_clean_env("FREE_TRIALS_ANON_PER_DAY", "30")))
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 CPS_MAX = 20.0
 CPS_MIN = 5.0
@@ -322,13 +327,20 @@ TONES = {
 YOOKASSA_ALLOWED_NETS = [ipaddress.ip_network(x) for x in ["185.71.76.0/27", "185.71.77.0/27", "77.75.153.0/25", "77.75.154.128/25", "77.75.156.11/32", "77.75.156.35/32", "2a02:5180::/32"]]
 
 
+# Доверенные прокси: только от них принимаем X-Forwarded-For.
+# По умолчанию — loopback (безопасно). В Docker/Amvera peer обычно 10.244.x.x:
+# чтобы включить по-клиентские лимиты, задайте TRUSTED_PROXIES=10.244.0.0/16.
 _TRUSTED_PROXIES = [
     ipaddress.ip_network(x.strip())
     for x in _clean_env(
         "TRUSTED_PROXIES",
-        "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8,::1/128,fc00::/7",
+        "127.0.0.1/32,::1/128",
     ).split(",")
     if x.strip()
+]
+_PRIVATE_NETS = [
+    ipaddress.ip_network(x)
+    for x in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
 ]
 
 
@@ -392,10 +404,33 @@ def _limiter_key(request: Request) -> str:
         return get_remote_address(request)
 
 
-limiter = Limiter(key_func=_limiter_key)
+def _ip_is_private(value: str) -> bool:
+    _a = _parse_ip(value)
+    if _a is None:
+        return True
+    return any(_a in net for net in _PRIVATE_NETS)
+
+
+def _rate_key(request) -> str:
+    """Ключ rate-limit: реальный IP только от доверенного прокси,
+    иначе — фингерпринт браузера (иначе все клиенты делят один приватный peer)."""
+    try:
+        ip = _resolve_client_ip(request)
+    except Exception:
+        return "fp:unknown"
+    if not _ip_is_private(ip):
+        return "ip:" + ip
+    try:
+        return "fp:" + _anon_bucket(request)
+    except Exception:
+        return "fp:unknown"
+
+
+limiter = Limiter(key_func=_rate_key)
 _payment_locks: Dict[str, float] = {}
 _payment_lock_obj = asyncio.Lock()
 _giga_sem = asyncio.Semaphore(6)
+_video_sem = asyncio.Semaphore(MAX_CONCURRENT_VIDEO_TASKS)
 _yandex_sem = asyncio.Semaphore(YANDEX_CONCURRENCY)
 _yandex_fatal_until = 0.0
 _yandex_rate_until: float = 0.0
@@ -417,7 +452,13 @@ class CircuitBreaker:
         self.open_until = 0.0
 
     def is_open(self):
-        return time.time() < self.open_until
+        now = time.time()
+        if self.open_until and now >= self.open_until:
+            # кулдаун прошёл: сбрасываем счётчик, иначе одиночный сбой снова открывает шлюз
+            self.failures = 0
+            self.open_until = 0.0
+            return False
+        return now < self.open_until
 
     def record_failure(self):
         self.failures += 1
@@ -466,7 +507,7 @@ async def _keepalive_loop():
 
 
 async def _probe_gigachat():
-    global _gigachat_ok, _gigachat_block_until
+    global _gigachat_ok, _gigachat_block_until, _gigachat_fatal_reason
     if not cloudru_client:
         _gigachat_ok = False
         return
@@ -476,17 +517,28 @@ async def _probe_gigachat():
         _breaker_gigachat.record_success()
         _breaker_hybrid.record_success()
         _gigachat_block_until = 0.0
+        _gigachat_fatal_reason = ""
         log.info("GigaChat probe OK")
     except Exception as e:
-        _gigachat_block_until = time.time() + 60
-        log.warning("GigaChat probe failed: %s (blocked 60s)", e)
+        status = getattr(e, "status_code", None)
+        if status in (401, 402, 403, 404):
+            # ошибка конфигурации, а не сети: не репайсим каждые 30 с
+            _gigachat_ok = False
+            _gigachat_fatal_reason = f"HTTP {status}: {e}"
+            _gigachat_block_until = time.time() + GIGACHAT_FATAL_BLOCK_SEC
+            log.error("GigaChat: ошибка конфигурации HTTP %s (model=%s) — движок выключен на %d мин, перепроверка остановлена: %s", status, GIGACHAT_MODEL, GIGACHAT_FATAL_BLOCK_SEC // 60, e)
+        else:
+            _gigachat_block_until = time.time() + 60
+            log.warning("GigaChat probe failed: %s (blocked 60s)", e)
 
 
 async def _gigachat_reprobe_loop():
-    global _gigachat_ok, _gigachat_block_until
+    global _gigachat_ok, _gigachat_block_until, _gigachat_fatal_reason
     while True:
         await asyncio.sleep(max(30, GIGACHAT_REPROBE_SEC))
         if not cloudru_client or GIGACHAT_REPROBE_SEC <= 0:
+            continue
+        if _gigachat_fatal_reason and time.time() < _gigachat_block_until:
             continue
         if _gigachat_ok and not _gigachat_block_until:
             continue
@@ -502,11 +554,19 @@ async def _gigachat_reprobe_loop():
             )
             _gigachat_ok = True
             _gigachat_block_until = 0.0
+            _gigachat_fatal_reason = ""
             _breaker_gigachat.open_until = 0.0
             _breaker_hybrid.open_until = 0.0
             log.info("GigaChat reprobe OK — enabled again")
         except Exception as e:
-            log.info("GigaChat reprobe still failing: %s", e)
+            status = getattr(e, "status_code", None)
+            if status in (401, 402, 403, 404):
+                _gigachat_ok = False
+                _gigachat_fatal_reason = f"HTTP {status}: {e}"
+                _gigachat_block_until = time.time() + GIGACHAT_FATAL_BLOCK_SEC
+                log.error("GigaChat reprobe: конфигурация неверна (HTTP %s, model=%s) — следующая попытка через %d мин", status, GIGACHAT_MODEL, GIGACHAT_FATAL_BLOCK_SEC // 60)
+            else:
+                log.info("GigaChat reprobe still failing: %s", e)
 
 
 async def _periodic_cache_cleanup():
@@ -535,7 +595,7 @@ async def lifespan(app: FastAPI):
         log.warning("database.py без таблицы access_codes — коды доступа отключены. Задеплойте новый database.py")
     _ensure_ip_trials_table()
     log.info("DB init. Yandex=%s (model=%s), Giga=%s, Pay=%s, batch=%d, conc=%d", bool(yandexgpt_client), YC_MODEL, bool(cloudru_client), PAYMENTS_ENABLED, YANDEX_BATCH_SIZE, YANDEX_CONCURRENCY)
-    tasks = [spawn(_periodic_cache_cleanup()), spawn(_cleanup_payment_locks()), spawn(_payments_reconcile_loop()), spawn(_keepalive_loop()), spawn(_probe_gigachat()), spawn(_gigachat_reprobe_loop())]
+    tasks = [spawn(_periodic_cache_cleanup()), spawn(_cleanup_payment_locks()), spawn(_payments_reconcile_loop()), spawn(_keepalive_loop()), spawn(_probe_gigachat()), spawn(_gigachat_reprobe_loop()), spawn(_tasks_watchdog())]
     if os.getenv("TELEGRAM_BOT_TOKEN", "").strip():
         try:
             import telegram_bot
@@ -684,30 +744,36 @@ def _activate_days_sync(session_id: str, days: int) -> str:
     return until
 
 
-def _claim_payment(pid: str) -> bool:
-    """Атомарно переводит платёж в succeeded. True только при первом захвате."""
-    if not pid:
+def _claim_payment(pid: str, sid: str) -> bool:
+    """Атомарно захватывает платёж: True только при первом захвате."""
+    if not pid or not sid:
         return False
     try:
         with get_db() as conn:
             cur = conn.execute(
-                "UPDATE payments SET status='succeeded', updated_at=CURRENT_TIMESTAMP "
-                "WHERE payment_id=? AND status<>'succeeded'", (pid,))
+                "UPDATE payments SET status='succeeded', updated_at=CURRENT_TIMESTAMP, "
+                "activated_at=datetime('now'), activated_session_id=? "
+                "WHERE payment_id=? AND activated_at IS NULL", (str(sid), pid))
             return cur.rowcount == 1
     except Exception as e:
         log.warning("claim payment %s: %s", pid, e)
         return False
 
 
-def _activate_for_payment(pid: str, sid: str, days: int = UNLIMITED_DAYS, force: bool = False) -> bool:
-    """Единая точка: платёж захватывается один раз, подписка продлевается.
-
-    force=True — восстановление: платёж уже мог быть помечен succeeded, но
-    подписка не выдана (сбой проверки в прошлом). Тогда захват не требуется.
-    """
+def _activate_for_payment(pid: str, sid: str, days: int = UNLIMITED_DAYS) -> bool:
+    """Платёж захватывается один раз, подписка продлевается. Только для своего платежа."""
     if not sid:
         return False
-    if not force and not _claim_payment(pid):
+    try:
+        with get_db() as conn:
+            prow = conn.execute("SELECT session_id FROM payments WHERE payment_id=?", (pid,)).fetchone()
+    except Exception as e:
+        log.warning("payment %s lookup failed: %s", pid, e)
+        return False
+    if prow is None or str(prow["session_id"] or "") != str(sid):
+        log.warning("payment %s belongs to another session", pid)
+        return False
+    if not _claim_payment(pid, sid):
         log.info("payment %s already claimed, skip activation for %s", pid, sid)
         return False
     try:
@@ -716,7 +782,7 @@ def _activate_for_payment(pid: str, sid: str, days: int = UNLIMITED_DAYS, force:
         log.warning("activate %s for %s: %s", pid, sid, e)
         return False
     _invalidate_user(sid)
-    log.info("Unlimited +%d days for %s (payment %s%s)", days, sid, pid, ", repair" if force else "")
+    log.info("Unlimited +%d days for %s (payment %s)", days, sid, pid)
     return True
 
 
@@ -766,14 +832,14 @@ def redeem_code_sync(code: str, target_sid: str) -> dict:
     if row.get("used_at"):
         return {"ok": False, "reason": "used", "used_by": row.get("used_by")}
     days = int(row.get("days") or ACCESS_CODE_DAYS)
-    if not mark_code_used(row["code"], target_sid):
-        return {"ok": False, "reason": "used"}
     try:
-        until = _activate_days_sync(target_sid, days)
+        until = redeem_code_atomic(row["code"], target_sid, days)
     except Exception as e:
-        log.warning("redeem activate failed: %s", e)
+        log.warning("redeem atomic failed: %s", e)
         return {"ok": False, "reason": "db"}
-    log.info("Access code %s redeemed by %s (+%d days)", row["code"], target_sid, days)
+    if not until:
+        return {"ok": False, "reason": "used"}
+    log.info("Access code %s… redeemed by %s (+%d days)", str(row["code"])[:3], target_sid, days)
     return {"ok": True, "days": days, "until": until, "code": row["code"]}
 
 
@@ -872,11 +938,10 @@ def _refund_trial_sync(session_id: str) -> bool:
         return False
 
 
-def _refund_trial_both(session_id: str, client_ip: str) -> None:
+def _refund_trial_both(session_id: str, client_ip: str, client_bucket: str = "") -> None:
     if session_id:
         _refund_trial_sync(session_id)
-    if client_ip:
-        _refund_ip_trial(client_ip)
+    _refund_ip_trial(client_ip, client_bucket)
 
 
 def _ensure_ip_trials_table() -> None:
@@ -899,50 +964,61 @@ def _ip_trials_used_sync(ip: str) -> int:
         return 0
 
 
-def _try_consume_ip_trial(ip: str) -> bool:
+def _anon_bucket(request: Request) -> str:
+    """Грубый идентификатор клиента, когда публичный IP недоступен (прокси Amvera).
+
+    Инкогнито и чистка cookie дают новую сессию, но UA и язык остаются,
+    поэтому общий бакет закрывает обход «новый sid = новые 3 попытки».
+    """
+    ua = (request.headers.get("user-agent") or "")[:160]
+    al = (request.headers.get("accept-language") or "")[:60]
+    if not ua and not al:
+        return "fp:unknown"
+    return "fp:" + hashlib.sha256(f"{ua}|{al}".encode("utf-8", "ignore")).hexdigest()[:24]
+
+
+def _trial_bucket(ip: str, bucket: str = "") -> Tuple[str, int]:
+    """(ключ, лимит) для попыток. Приватный/неизвестный IP — общий бакет с суточным лимитом."""
     try:
         addr = ipaddress.ip_address(ip)
-        if addr.is_private or addr.is_loopback or addr.is_reserved:
-            return True
+        private = (addr.is_private or addr.is_loopback or addr.is_reserved
+                   or addr.is_multicast or addr.is_link_local)
+        if not private:
+            return ip, FREE_TRIALS_PER_IP
     except ValueError:
-        return True
+        pass
+    return (bucket or "fp:unknown"), FREE_TRIALS_ANON_PER_DAY
+
+
+def _try_consume_ip_trial(ip: str, bucket: str = "") -> bool:
+    key, limit = _trial_bucket(ip, bucket)
     today = datetime.now().date().isoformat()
     try:
         with get_db() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute("INSERT OR IGNORE INTO ip_trials (ip, day, used) VALUES (?, ?, 0)", (ip, today))
-            conn.execute("UPDATE ip_trials SET day = ?, used = 0 WHERE ip = ? AND day != ?", (today, ip, today))
-            cur = conn.execute("UPDATE ip_trials SET used = used + 1 WHERE ip = ? AND used < ?", (ip, FREE_TRIALS_PER_IP))
+            conn.execute("INSERT OR IGNORE INTO ip_trials (ip, day, used) VALUES (?, ?, 0)", (key, today))
+            conn.execute("UPDATE ip_trials SET day = ?, used = 0 WHERE ip = ? AND day != ?", (today, key, today))
+            cur = conn.execute("UPDATE ip_trials SET used = used + 1 WHERE ip = ? AND used < ?", (key, limit))
             return cur.rowcount == 1
     except Exception as e:
-        log.warning("IP trial consume %s: %s", ip, e)
+        log.warning("Trial consume %s: %s", key, e)
         return False
 
 
-def _refund_ip_trial(ip: str) -> None:
-    try:
-        addr = ipaddress.ip_address(ip)
-        if addr.is_private or addr.is_loopback or addr.is_reserved:
-            return
-    except ValueError:
-        return
+def _refund_ip_trial(ip: str, bucket: str = "") -> None:
+    key, _limit = _trial_bucket(ip, bucket)
     try:
         with get_db() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute("UPDATE ip_trials SET used = MAX(0, used - 1) WHERE ip = ? AND used > 0", (ip,))
+            conn.execute("UPDATE ip_trials SET used = MAX(0, used - 1) WHERE ip = ? AND used > 0", (key,))
     except Exception as e:
-        log.warning("IP trial refund %s: %s", ip, e)
+        log.warning("Trial refund %s: %s", key, e)
 
 
 def ip_trials_left(request: Request) -> int:
     ip = _resolve_client_ip(request)
-    try:
-        addr = ipaddress.ip_address(ip)
-        if addr.is_private or addr.is_loopback or addr.is_reserved:
-            return FREE_TRIALS_PER_IP
-    except ValueError:
-        return FREE_TRIALS_PER_IP
-    return max(0, FREE_TRIALS_PER_IP - _ip_trials_used_sync(ip))
+    key, limit = _trial_bucket(ip, _anon_bucket(request))
+    return max(0, limit - _ip_trials_used_sync(key))
 
 
 async def aip_trials_left(request: Request) -> int:
@@ -1474,7 +1550,10 @@ def validate_ass_sections(text: str) -> List[str]:
         m = ASS_SECTION_RE.match(line.strip())
         if m:
             found.add(m.group(1))
-    missing = {"Script Info", "V4+ Styles", "Events"} - found
+    found_norm = set()
+    for _f in found:
+        found_norm.add("V4+ Styles" if _f in ("V4+ Styles", "V4 Styles") else _f)
+    missing = {"Script Info", "V4+ Styles", "Events"} - found_norm
     if missing:
         issues.append(f"Отсутствуют секции: {', '.join(sorted(missing))}")
     return issues
@@ -1750,6 +1829,7 @@ class Task:
     original_filename: str = ""
     structured_total: int = 0
     client_ip: str = ""
+    client_bucket: str = ""
     trial_consumed: bool = False
     stage: str = "queued"
     batches_total: int = 0
@@ -1805,8 +1885,40 @@ def spawn(coro):
     """Запускает фоновую задачу, удерживая сильную ссылку (GC не убьёт)."""
     t = asyncio.create_task(coro)
     _BG.add(t)
-    t.add_done_callback(_BG.discard)
+
+    def _done(x):
+        _BG.discard(x)
+        if x.cancelled():
+            return
+        _exc = x.exception()
+        if _exc is not None:
+            log.error("Фоновая задача завершилась с ошибкой: %r", _exc)
+
+    t.add_done_callback(_done)
     return t
+
+
+async def _tasks_watchdog():
+    """Снимает задачи, зависшие в работе: освобождает слот и возвращает попытку."""
+    while True:
+        await asyncio.sleep(30)
+        _now = time.time()
+        for _tid, _t in list(TASKS.items()):
+            if _t.status in ("done", "error"):
+                continue
+            if _now - _t.started_at <= MAX_TASK_SECONDS:
+                continue
+            _t.cancelled = True
+            _t.status = "error"
+            _t.error = "Превышено время обработки"
+            _t.message = "Превышено время обработки"
+            if _t.trial_consumed:
+                _t.trial_consumed = False
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(
+                        _refund_trial_both, _t.sid, getattr(_t, "client_ip", ""), getattr(_t, "client_bucket", "")
+                    )
+            log.warning("Watchdog: задача %s снята после %d с", _tid, int(_now - _t.started_at))
 
 
 def _cleanup_output(path: str):
@@ -1868,7 +1980,7 @@ def _acquire_task_slot(sid: str) -> None:
     for v in TASKS.values():
         if v.sid == sid and v.status not in ("done", "error"):
             v.cancelled = True
-    active_global = sum(1 for v in TASKS.values() if v.status not in ("done", "error"))
+    active_global = sum(1 for v in TASKS.values() if v.status not in ("done", "error") and not v.cancelled)
     if active_global >= MAX_CONCURRENT_TASKS_GLOBAL:
         raise HTTPException(429, detail={"message": "Сервер занят, попробуйте через минуту", "action": "retry_later"})
 
@@ -2141,6 +2253,10 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
         restored = restore_tags(tr_protected, tags_per_event[i])
         ev.text = _strip_n(restored) if ext not in (".ass", ".ssa") else restored
         task.tags_after += count_ass_tags(ev.text)
+    for i, ev in enumerate(events):
+        sp = speaker_map.get(i)
+        if sp and ext in (".srt", ".sub", ".lrc") and not ev.text.startswith(f"{sp}:"):
+            ev.text = f"{sp}: {ev.text}"
 
     for ev in events:
         clean = strip_ass_tags(_strip_n(ev.text))
@@ -2172,7 +2288,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
         rti = retimed_info.get(id(ev))
         gloss_applied = bool(glossary) and any(s.lower() in originals[i].lower() and t.lower() in clean_t.lower() for s, t in (glossary or {}).items())
         sp = speaker_map.get(i)
-        row_translated = f"{sp}: {clean_t}" if (sp and ext not in (".vtt", ".ass", ".ssa")) else clean_t
+        row_translated = clean_t
         rows.append({"index": offset + i, "time": f"{_fmt_td(ev_start)} → {_fmt_td(ev_end)}", "original": originals[i], "translated": row_translated, "too_long": chk["too_long"], "max_line": chk["max_line"], "warnings": chk["warnings"], "cps": round(cps, 1), "cps_flag": "fast" if cps > CPS_MAX else ("slow" if cps < CPS_MIN else None), "cps_before": rti[0] if rti else None, "cps_after": rti[1] if rti else round(cps, 1), "untranslated": detect_untranslated(clean_t, target_lang) and not already_flags[i], "fallback": getattr(ev, "_fallback", False), "duplicate": False, "is_literal_dup": False, "is_consecutive_dup": False, "is_translation_dup": False, "retimed": rti is not None, "wrapped": getattr(ev, "_wrapped", None) is not None, "max_line_before": (getattr(ev, "_wrapped", None) or (chk["max_line"], chk["max_line"]))[0], "max_line_after": (getattr(ev, "_wrapped", None) or (chk["max_line"], chk["max_line"]))[1], "glossary_applied": gloss_applied, "already_target": already_flags[i], "duration_ms": round(dur_ms)})
     _mark_duplicates(rows)
     task.progress = offset + len(events)
@@ -2408,9 +2524,10 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
         outputs, all_rows = [], []
         offset = 0
         file_ranges = []
-        for name, ext, parsed in parsed_all:
+        for _i, (name, ext, parsed) in enumerate(parsed_all, 1):
             if task.cancelled:
                 raise TaskCancelled()
+            task.files_done = _i
             file_start = offset
             out_text, rows, _ = await translate_parsed(parsed, ext, target_lang, output_format, task, offset, grand_total, bilingual, user_glossary or None)
             outputs.append((name, ext, out_text))
@@ -2421,7 +2538,11 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
         task.stage = "building"
         task.message = "Собираем результат…"
         single_ext = parsed_all[0][1] if len(parsed_all) == 1 else ""
-        ass_issues = validate_ass_sections(outputs[0][2]) if single_ext in (".ass", ".ssa") and outputs else []
+        ass_issues = []
+        for _aname, _aext, _aout in outputs:
+            if _aext in (".ass", ".ssa"):
+                for _aissue in validate_ass_sections(_aout):
+                    ass_issues.append(f"{_aname}: {_aissue}")
         if len(outputs) == 1:
             name, ext, out = outputs[0]
             base = name.rsplit(".", 1)[0]
@@ -2466,7 +2587,7 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
         if all_skipped:
             if task.trial_consumed:
                 task.trial_consumed = False
-                await asyncio.to_thread(_refund_trial_both, task.sid, task.client_ip)
+                await asyncio.to_thread(_refund_trial_both, task.sid, task.client_ip, task.client_bucket)
             if already_count == len(all_rows):
                 task.message = "Файл уже на целевом языке — перевод не требуется (попытка возвращена)."
             else:
@@ -2477,7 +2598,7 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
             # Движок не перевёл (вернул исходник) — попытку не списываем
             if task.trial_consumed:
                 task.trial_consumed = False
-                await asyncio.to_thread(_refund_trial_both, task.sid, task.client_ip)
+                await asyncio.to_thread(_refund_trial_both, task.sid, task.client_ip, task.client_bucket)
             _cleanup_output(task.output_path)
             task.output_path = ""
             task.structured = all_rows
@@ -2490,6 +2611,7 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
             log.warning("Batch %s: engine produced no translation (%d/%d), trial refunded", task_id, fb_count, len(all_rows))
             return
         task.progress = grand_total
+        task.files_done = task.files_total
         task.status = "done"
         task.stage = "done"
         task.message = "Готово" + (f" (ошибок: {len(failed)})" if failed else "")
@@ -2504,7 +2626,7 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
                 pass
         if task.trial_consumed:
             task.trial_consumed = False
-            await asyncio.to_thread(_refund_trial_both, task.sid, task.client_ip)
+            await asyncio.to_thread(_refund_trial_both, task.sid, task.client_ip, task.client_bucket)
         task.status = "error"
         task.stage = "error"
         task.error = "Отменено"
@@ -2517,7 +2639,7 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
                 pass
         if task.trial_consumed:
             task.trial_consumed = False
-            await asyncio.to_thread(_refund_trial_both, task.sid, task.client_ip)
+            await asyncio.to_thread(_refund_trial_both, task.sid, task.client_ip, task.client_bucket)
         task.status = "error"
         task.stage = "error"
         task.error = str(e)
@@ -2540,6 +2662,17 @@ def _check_yookassa_ip(request) -> bool:
         return False
     if any(ip in net for net in YOOKASSA_ALLOWED_NETS):
         return True
+    # XFF не доверяем (peer приватный, TRUSTED_PROXIES не задан). Пробуем цепочку,
+    # чтобы вебхук работал до настройки: токен и проверка платежа в ЮKassa
+    # остаются обязательными, поэтому риск ограничен.
+    _peer = _parse_ip(request.client.host if request.client else "")
+    if _peer is not None and any(_peer in net for net in _PRIVATE_NETS):
+        _xff = ", ".join(request.headers.getlist("x-forwarded-for"))
+        for _cand in _xff.split(","):
+            _a = _parse_ip(_cand)
+            if _a is not None and any(_a in net for net in YOOKASSA_ALLOWED_NETS):
+                log.warning("Webhook: TRUSTED_PROXIES не задан, принято по XFF")
+                return True
     log.warning("Webhook rejected: client IP %s not in YooKassa nets", ip_str)
     return False
 
@@ -2896,9 +3029,6 @@ async def start(request: Request, response: Response, files: List[UploadFile] = 
             raise HTTPException(413, detail={"message": f"{name}: {mb:.1f} МБ, лимит {MAX_FILE_SIZE // (1024*1024)} МБ", "action": "replace_file"})
         if not raw:
             raise HTTPException(400, detail={"message": f"{name}: пустой файл", "action": "replace_file"})
-        if len(raw) > MAX_FILE_SIZE:
-            mb = len(raw) / (1024 * 1024)
-            raise HTTPException(413, detail={"message": f"{name}: {mb:.1f} МБ, лимит {MAX_FILE_SIZE // (1024*1024)} МБ", "action": "replace_file"})
         total_size += len(raw)
         if total_size > MAX_TOTAL_SIZE:
             raise HTTPException(413, detail={"message": "Суммарно >20 МБ", "action": "split_files"})
@@ -2909,11 +3039,12 @@ async def start(request: Request, response: Response, files: List[UploadFile] = 
         raise HTTPException(400, detail={"message": "Слишком много строк. Разбейте файл.", "action": "split_files"})
 
     client_ip = _resolve_client_ip(request)
+    client_bucket = _anon_bucket(request)
     trial_consumed = False
     if not await ais_unlimited(sid):
         trial_consumed = await atry_consume_trial(sid)
         if trial_consumed:
-            trial_consumed = await asyncio.to_thread(_try_consume_ip_trial, client_ip)
+            trial_consumed = await asyncio.to_thread(_try_consume_ip_trial, client_ip, client_bucket)
             if not trial_consumed:
                 await atry_refund_trial(sid)
         if not trial_consumed:
@@ -2926,7 +3057,7 @@ async def start(request: Request, response: Response, files: List[UploadFile] = 
         _acquire_task_slot(sid)
     except HTTPException:
         if trial_consumed:
-            await asyncio.to_thread(_refund_trial_both, sid, client_ip)
+            await asyncio.to_thread(_refund_trial_both, sid, client_ip, client_bucket)
         raise
 
     task_id = uuid.uuid4().hex
@@ -2974,18 +3105,19 @@ async def start_video(request: Request, response: Response, file: UploadFile = F
     ext = "." + name.rsplit(".", 1)[-1].lower()
     if ext not in VIDEO_AUDIO_EXTS:
         raise HTTPException(400, detail={"message": f"{name}: нужен видео/аудио", "action": "replace_file"})
-    raw = await file.read()
+    raw = await file.read(MAX_VIDEO_SIZE + 1)
     if not raw:
         raise HTTPException(400, detail={"message": "Пустой файл", "action": "replace_file"})
     if len(raw) > MAX_VIDEO_SIZE:
         raise HTTPException(413, detail={"message": f"{name}: больше {MAX_VIDEO_SIZE // (1024*1024)} МБ", "action": "replace_file"})
 
     client_ip = _resolve_client_ip(request)
+    client_bucket = _anon_bucket(request)
     trial_consumed = False
     if not await ais_unlimited(sid):
         trial_consumed = await atry_consume_trial(sid)
         if trial_consumed:
-            trial_consumed = await asyncio.to_thread(_try_consume_ip_trial, client_ip)
+            trial_consumed = await asyncio.to_thread(_try_consume_ip_trial, client_ip, client_bucket)
             if not trial_consumed:
                 await atry_refund_trial(sid)
         if not trial_consumed:
@@ -2996,17 +3128,18 @@ async def start_video(request: Request, response: Response, file: UploadFile = F
 
     try:
         from media_processing import video_to_srt
-        srt_bytes, info = await video_to_srt(raw, name, target_lang)
+        async with _video_sem:
+            srt_bytes, info = await video_to_srt(raw, name, target_lang)
     except Exception as e:
         if trial_consumed:
-            await asyncio.to_thread(_refund_trial_both, sid, client_ip)
+            await asyncio.to_thread(_refund_trial_both, sid, client_ip, client_bucket)
         raise HTTPException(400, detail={"message": f"Распознавание: {e}", "action": "replace_file"})
 
     try:
         _acquire_task_slot(sid)
     except HTTPException:
         if trial_consumed:
-            await asyncio.to_thread(_refund_trial_both, sid, client_ip)
+            await asyncio.to_thread(_refund_trial_both, sid, client_ip, client_bucket)
         raise
 
     task_id = uuid.uuid4().hex
@@ -3077,6 +3210,7 @@ async def _download_url_to_file(url: str, dest_path: str, max_bytes: int) -> Tup
     timeout = httpx.Timeout(120.0, connect=15.0)
     ctype = ""
     total = 0
+    _deadline = time.time() + max(60, int(_clean_env("DOWNLOAD_MAX_SEC", "900") or 900))
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
             redirects = 0
@@ -3109,6 +3243,9 @@ async def _download_url_to_file(url: str, dest_path: str, max_bytes: int) -> Tup
                     async for chunk in resp.aiter_bytes():
                         if not chunk:
                             continue
+                        if time.time() > _deadline:
+                            await resp.aclose()
+                            raise HTTPException(504, detail={"message": "Скачивание заняло слишком много времени", "action": "replace_link"})
                         total += len(chunk)
                         if total > max_bytes:
                             await resp.aclose()
@@ -3228,11 +3365,12 @@ async def start_video_url(request: Request, response: Response, url: str = Form(
         raise HTTPException(429, detail={"message": "Видео сейчас обрабатывается, попробуйте через пару минут", "action": "retry_later"})
 
     client_ip = _resolve_client_ip(request)
+    client_bucket = _anon_bucket(request)
     trial_consumed = False
     if not await ais_unlimited(sid):
         trial_consumed = await atry_consume_trial(sid)
         if trial_consumed:
-            trial_consumed = await asyncio.to_thread(_try_consume_ip_trial, client_ip)
+            trial_consumed = await asyncio.to_thread(_try_consume_ip_trial, client_ip, client_bucket)
             if not trial_consumed:
                 await atry_refund_trial(sid)
         if not trial_consumed:
@@ -3251,7 +3389,7 @@ async def start_video_url(request: Request, response: Response, url: str = Form(
         with contextlib.suppress(OSError):
             os.unlink(tmp_in)
         if trial_consumed:
-            await asyncio.to_thread(_refund_trial_both, sid, client_ip)
+            await asyncio.to_thread(_refund_trial_both, sid, client_ip, client_bucket)
         raise
     if os.path.splitext(urlsplit(url).path or "")[1].lower() not in VIDEO_AUDIO_EXTS:
         ext = _guess_ext(url, ctype)
@@ -3268,7 +3406,7 @@ async def start_video_url(request: Request, response: Response, url: str = Form(
             os.unlink(tmp_in)
     if not raw:
         if trial_consumed:
-            await asyncio.to_thread(_refund_trial_both, sid, client_ip)
+            await asyncio.to_thread(_refund_trial_both, sid, client_ip, client_bucket)
         raise HTTPException(400, detail={"message": "Пустой файл", "action": "replace_file"})
 
     name = sanitize_filename(os.path.basename(urlsplit(url).path or "") or "video")
@@ -3277,17 +3415,18 @@ async def start_video_url(request: Request, response: Response, url: str = Form(
 
     try:
         from media_processing import video_to_srt
-        srt_bytes, info = await video_to_srt(raw, name, target_lang)
+        async with _video_sem:
+            srt_bytes, info = await video_to_srt(raw, name, target_lang)
     except Exception as e:
         if trial_consumed:
-            await asyncio.to_thread(_refund_trial_both, sid, client_ip)
+            await asyncio.to_thread(_refund_trial_both, sid, client_ip, client_bucket)
         raise HTTPException(400, detail={"message": f"Распознавание: {e}", "action": "replace_file"})
 
     try:
         _acquire_task_slot(sid)
     except HTTPException:
         if trial_consumed:
-            await asyncio.to_thread(_refund_trial_both, sid, client_ip)
+            await asyncio.to_thread(_refund_trial_both, sid, client_ip, client_bucket)
         raise
 
     task_id = uuid.uuid4().hex
@@ -4280,7 +4419,7 @@ async def diag_activate(request: Request, token: str = "", payment_id: str = "",
             target = (row["session_id"] or "").strip()
     if not target:
         raise HTTPException(400, detail={"message": "Нет сессии: открывайте ссылку в нужном браузере или добавьте sid="})
-    d = days if days > 0 else UNLIMITED_DAYS
+    d = min(max(1, int(days if days > 0 else UNLIMITED_DAYS)), 3650)
     try:
         until = await asyncio.to_thread(_activate_days_sync, target, d)
     except Exception as e:
@@ -4322,6 +4461,8 @@ async def claim_payments(request: Request, response: Response, email: str = Form
     активирует подписку здесь. Если подписка уже активна на другой сессии
     (старая cookie) — переносит её через одноразовый код доступа.
     """
+    if not CLAIM_ENABLED:
+        raise HTTPException(403, detail={"message": "Восстановление по email отключено"})
     sid = ensure_sid(response, sid)
     email = (email or "").strip().lower()
     if not email:
@@ -4362,36 +4503,7 @@ async def claim_payments(request: Request, response: Response, email: str = Form
                 await asyncio.to_thread(_mark_payment_succeeded, getattr(real, "id", ""))
                 activated.append(getattr(real, "id", ""))
                 break
-        if not activated:
-            try:
-                succ = await asyncio.to_thread(_payments_by_email, email, 10)
-                for rrow in succ:
-                    if str(rrow.get("status") or "").lower() != "succeeded":
-                        continue
-                    orow = await _verify_payment(rrow["payment_id"])
-                    if not _payment_matches(orow):
-                        continue
-                    if await asyncio.to_thread(_activate_for_payment, rrow["payment_id"], sid, force=True):
-                        activated.append(rrow["payment_id"])
-                        log.info("claim: восстановлена подписка по уже подтверждённому платежу %s", rrow["payment_id"])
-                        break
-            except Exception as e:
-                log.warning("claim: repair branch failed: %s", e)
 
-        if not activated:
-            sources = await asyncio.to_thread(_active_sessions_by_email, email)
-            for src in sources:
-                if src == sid:
-                    continue
-                try:
-                    code = await asyncio.to_thread(create_access_code, src, email, UNLIMITED_DAYS)
-                    res = await asyncio.to_thread(redeem_code_sync, code, sid)
-                except Exception as e:
-                    log.warning("claim: transfer from %s failed: %s", src, e)
-                    continue
-                if res.get("ok"):
-                    transferred.append(src)
-                    break
     unlimited = await ais_unlimited(sid)
     code = ""
     if unlimited:
@@ -4479,4 +4591,4 @@ async def check_payments(request: Request, response: Response, sid: Optional[str
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=False)
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, proxy_headers=False, reload=False)
