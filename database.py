@@ -12,13 +12,18 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
+import random
+import re
 import sys
 from contextlib import contextmanager
-from typing import Any, Dict, Iterable, List, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 logger = logging.getLogger("db")
 
 DB_PATH = os.getenv("DATABASE_PATH", "app.db")
+ACCESS_CODE_TTL_DAYS = int(os.getenv("ACCESS_CODE_TTL_DAYS", "365") or 365)
+CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+CODE_LENGTH = 8
 _db_dir = os.path.dirname(DB_PATH)
 if _db_dir and not os.path.exists(_db_dir):
     os.makedirs(_db_dir, exist_ok=True)
@@ -195,6 +200,16 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(status);
             CREATE INDEX IF NOT EXISTS idx_payments_created ON payments(created_at);
             CREATE INDEX IF NOT EXISTS idx_users_unlimited ON users(unlimited_until);
+            CREATE TABLE IF NOT EXISTS access_codes (
+                code TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                email TEXT,
+                days INTEGER DEFAULT 30,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                used_at TEXT,
+                used_by TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_codes_session ON access_codes(session_id);
             """
         )
 
@@ -228,6 +243,75 @@ def init_db() -> None:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
         except Exception as exc:
             _warn(f"email index migration failed: {exc}")
+
+
+def _norm_code(code) -> str:
+    if code is None:
+        return ""
+    return re.sub(r"[^A-Z0-9]", "", str(code).upper())
+
+
+def _gen_code(conn) -> str:
+    for _ in range(1000):
+        code = "".join(random.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
+        try:
+            row = conn.execute("SELECT 1 FROM access_codes WHERE code = ?", (code,)).fetchone()
+        except Exception:
+            return code
+        if row is None:
+            return code
+    return "".join(random.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
+
+
+def create_access_code(session_id: str, email: str = "", days: int = 30) -> str:
+    session_id = str(session_id or "")
+    email = str(email or "")
+    try:
+        days = int(days)
+    except (TypeError, ValueError):
+        days = 30
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT code FROM access_codes WHERE session_id = ? AND used_at IS NULL "
+            "ORDER BY created_at DESC LIMIT 1", (session_id,)).fetchone()
+        if row is not None and row["code"]:
+            return str(row["code"])
+        code = _gen_code(conn)
+        conn.execute("INSERT INTO access_codes (code, session_id, email, days) VALUES (?, ?, ?, ?)",
+                     (code, session_id, email, days))
+        return code
+
+
+def get_code_for_session(session_id: str) -> Optional[dict]:
+    session_id = str(session_id or "")
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT code, session_id, email, days, created_at, used_at, used_by "
+            "FROM access_codes WHERE session_id = ? AND used_at IS NULL "
+            "ORDER BY created_at DESC LIMIT 1", (session_id,)).fetchone()
+        return dict(row) if row is not None else None
+
+
+def find_access_code(code: str) -> Optional[dict]:
+    normalized = _norm_code(code)
+    if not normalized:
+        return None
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT code, session_id, email, days, created_at, used_at, used_by "
+            "FROM access_codes WHERE code = ?", (normalized,)).fetchone()
+        return dict(row) if row is not None else None
+
+
+def mark_code_used(code: str, used_by: str = "") -> bool:
+    normalized = _norm_code(code)
+    if not normalized:
+        return False
+    with get_db() as conn:
+        cur = conn.execute(
+            "UPDATE access_codes SET used_at = CURRENT_TIMESTAMP, used_by = ? "
+            "WHERE code = ? AND used_at IS NULL", (str(used_by or ""), normalized))
+        return cur.rowcount == 1
 
 
 def db_info() -> Dict[str, Any]:
