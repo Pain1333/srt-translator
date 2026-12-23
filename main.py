@@ -154,6 +154,25 @@ DIAG_ENABLED = _clean_env("DIAG_ENABLED", "0") == "1"
 ALLOW_EMAIL_RECOVERY = _clean_env("ALLOW_EMAIL_RECOVERY", "0") == "1"
 IS_HTTPS = BASE_URL.startswith("https://")
 
+_BASE_HOST = ""
+try:
+    _BASE_HOST = (urlsplit(BASE_URL).hostname or "").strip().lower()
+except Exception:
+    _BASE_HOST = ""
+
+
+def _cookie_domain() -> Optional[str]:
+    """Домен cookie: один и тот же для yessnap.ru и www.yessnap.ru."""
+    host = _BASE_HOST
+    if not host or host == "localhost" or "." not in host:
+        return None
+    try:
+        ipaddress.ip_address(host)
+        return None
+    except ValueError:
+        pass
+    return host
+
 if PAYMENTS_ENABLED:
     Configuration.account_id = SHOP_ID
     Configuration.secret_key = SECRET_KEY
@@ -533,6 +552,22 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 templates = Jinja2Templates(directory="templates")
 app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+@app.middleware("http")
+async def _canonical_host(request: Request, call_next):
+    """www и http — один канонический адрес, чтобы сессия не разъезжалась."""
+    if _BASE_HOST and request.method in ("GET", "HEAD"):
+        raw = (request.headers.get("host") or "").strip().lower()
+        host = raw.split(":")[0]
+        to_host = bool(host and host != _BASE_HOST and (host == "www." + _BASE_HOST or _BASE_HOST == "www." + host))
+        to_scheme = bool(host == _BASE_HOST and BASE_URL.startswith("https://") and request.url.scheme == "http")
+        if to_host or to_scheme:
+            url = BASE_URL + request.url.path
+            if request.url.query:
+                url += "?" + request.url.query
+            return Response(status_code=301, headers={"Location": url})
+    return await call_next(request)
 
 
 def _get_user_readonly(session_id: Optional[str]) -> Optional[dict]:
@@ -2494,7 +2529,7 @@ def _active_sessions_by_email(email: str) -> List[str]:
     return [r["session_id"] for r in rows]
 
 
-YOOKASSA_VERIFY_TIMEOUT = max(2.0, float(_clean_env("YOOKASSA_VERIFY_TIMEOUT", "8")))
+YOOKASSA_VERIFY_TIMEOUT = max(2.0, float(_clean_env("YOOKASSA_VERIFY_TIMEOUT", "20")))
 PAYMENTS_RECONCILE_SEC = max(0, int(_clean_env("PAYMENTS_RECONCILE_SEC", "120")))
 
 
@@ -2511,23 +2546,44 @@ def _recent_pending_payments(limit: int = 20) -> List[dict]:
 
 
 async def _api_get_payment(pid: str, timeout: Optional[float] = None):
-    """GET /payments/{id} напрямую через httpx с ОГРАНИЧЕННЫМ таймаутом.
+    """GET /payments/{id} напрямую через httpx, с ретраями и ограниченным таймаутом.
 
-    Раньше здесь был SDK `Payment.find_one` без внешнего таймаута (10 с × 3 попытки),
-    из-за чего `/payment-success` и `/diag/verify-payments` висели до минуты.
-    Результат приведён к тем же атрибутам (.status/.amount/.metadata), которые
-    ожидают вебхук и страница успеха.
+    Раньше здесь была одна попытка: сеть из контейнера нестабильна, и проверка
+    падала по таймауту, из-за чего оплата не подтверждалась. Теперь те же
+    YOOKASSA_ATTEMPTS, что и у создания платежа.
     """
     if not PAYMENTS_ENABLED:
         return None
     limit = timeout if timeout is not None else YOOKASSA_VERIFY_TIMEOUT
-    try:
-        async with _yk_client() as client:
-            r = await client.get(f"{YOOKASSA_API}/payments/{pid}", auth=(SHOP_ID, SECRET_KEY), timeout=limit)
+    last_err = None
+    for attempt in range(1, YOOKASSA_ATTEMPTS + 1):
+        try:
+            async with _yk_client() as client:
+                r = await client.get(
+                    f"{YOOKASSA_API}/payments/{pid}",
+                    auth=(SHOP_ID, SECRET_KEY),
+                    timeout=limit,
+                )
+        except (httpx.HTTPError, OSError) as e:
+            last_err = e
+            log.warning("Payment verify %s attempt %d/%d: %r", pid, attempt, YOOKASSA_ATTEMPTS, e)
+            if attempt < YOOKASSA_ATTEMPTS:
+                await asyncio.sleep(1.0 * attempt)
+            continue
+        if r.status_code >= 500:
+            last_err = f"HTTP {r.status_code}"
+            log.warning("Payment verify %s: HTTP %s attempt %d/%d", pid, r.status_code, attempt, YOOKASSA_ATTEMPTS)
+            if attempt < YOOKASSA_ATTEMPTS:
+                await asyncio.sleep(1.0 * attempt)
+            continue
         if r.status_code >= 400:
             log.warning("Payment verify %s: HTTP %s", pid, r.status_code)
             return None
-        data = r.json()
+        try:
+            data = r.json()
+        except Exception as e:
+            log.warning("Payment verify %s: bad JSON %s", pid, e)
+            return None
         amount = data.get("amount") or {}
         return types.SimpleNamespace(
             id=data.get("id") or pid,
@@ -2537,9 +2593,8 @@ async def _api_get_payment(pid: str, timeout: Optional[float] = None):
             metadata=data.get("metadata") or {},
             confirmation=data.get("confirmation") or {},
         )
-    except Exception as e:
-        log.warning("Payment verify %s: %s", pid, e)
-        return None
+    log.warning("Payment verify %s: недоступен после %d попыток: %r", pid, YOOKASSA_ATTEMPTS, last_err)
+    return None
 
 
 async def _verify_payment(pid, raise_on_error: bool = False):
@@ -2618,13 +2673,13 @@ def ensure_sid(response, sid):
     if sid:
         return sid
     new_sid = uuid.uuid4().hex
-    response.set_cookie("sid", new_sid, max_age=60 * 60 * 24 * 365, httponly=True, samesite="lax", secure=IS_HTTPS)
+    response.set_cookie("sid", new_sid, domain=_cookie_domain(), max_age=60 * 60 * 24 * 365, httponly=True, samesite="lax", secure=IS_HTTPS)
     return new_sid
 
 
 def _apply_sid_cookie(resp, sid: str):
     """Выставляет cookie sid на фактически возвращаемый ответ (TemplateResponse)."""
-    resp.set_cookie("sid", sid, max_age=60 * 60 * 24 * 365, httponly=True, samesite="lax", secure=IS_HTTPS)
+    resp.set_cookie("sid", sid, domain=_cookie_domain(), max_age=60 * 60 * 24 * 365, httponly=True, samesite="lax", secure=IS_HTTPS)
     return resp
 
 
@@ -2634,6 +2689,52 @@ async def index(request: Request, response: Response, sid: Optional[str] = Cooki
     user = await aget_user(sid) or await aget_or_create_user(sid)
     unlimited = await ais_unlimited(sid)
     resp = templates.TemplateResponse("index.html", {"request": request, "languages": LANGUAGES, "engines": ENGINES, "unlimited": unlimited, "free_trials_used": user["free_trials_used"], "free_trials_total": FREE_TRIALS, "trials_left": max(0, FREE_TRIALS - user["free_trials_used"]), "canonical_url": f"{BASE_URL}/", "max_files": MAX_FILES_PER_REQUEST, "payments_enabled": PAYMENTS_ENABLED, "yandexgpt_available": bool(yandexgpt_client), "gigachat_available": _gigachat_available()})
+    _apply_sid_cookie(resp, sid)
+    return resp
+
+
+@app.get("/my", response_class=HTMLResponse, include_in_schema=False)
+async def my_page(request: Request, sid: Optional[str] = Cookie(None)):
+    sid = sid or uuid.uuid4().hex
+    unlimited = await ais_unlimited(sid)
+    trials = await atrials_left(sid)
+    user = await aget_user(sid)
+    until = ""
+    if user and user.get("unlimited_until"):
+        until = str(user["unlimited_until"])[:10]
+    code = ""
+    if unlimited and ACCESS_CODE_ENABLED:
+        info = await asyncio.to_thread(_ensure_code_sync, sid)
+        code = info.get("code") or ""
+    bot = _clean_env("TELEGRAM_BOT_USERNAME", "").lstrip("@")
+    bot_row = f'<p>Бот: <a href="https://t.me/{bot}" style="color:#2563eb">@{bot}</a></p>' if bot else ""
+    if unlimited:
+        status = f'<h2 style="color:#059669;margin:0 0 8px">✓ Подписка активна</h2><p style="margin:0 0 16px;color:#64748b">Действует до {until or "—"}</p>'
+        code_block = (
+            f'<div style="background:#f1f5f9;border-radius:12px;padding:16px;margin-bottom:16px">'
+            f'<div style="font-size:13px;color:#64748b;margin-bottom:6px">Код доступа для бота</div>'
+            f'<div style="font-size:26px;font-weight:700;letter-spacing:0.08em">{code or "—"}</div>'
+            f'<div style="font-size:13px;color:#64748b;margin-top:8px">В боте отправьте: <code>/code {code or "КОД"}</code></div>'
+            f'</div>'
+        ) if code else '<p style="color:#b45309">Код выдаётся после оплаты подписки.</p>'
+    else:
+        status = f'<h2 style="color:#b45309;margin:0 0 8px">Подписка не активна</h2><p style="margin:0 0 16px;color:#64748b">Бесплатных попыток осталось: {trials if trials is not None else "—"}</p>'
+        code_block = f'<p><a href="/pay" style="color:#2563eb">Оплатить подписку — 299 ₽</a></p><p style="font-size:13px;color:#64748b">Уже оплатили? <a href="/claim" style="color:#2563eb">Восстановить доступ</a></p>'
+    html = (
+        '<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<title>Моя подписка</title></head>'
+        '<body style="font-family:-apple-system,sans-serif;background:#f5f7fb;color:#1b2430;padding:16px;line-height:1.6">'
+        '<div style="max-width:640px;margin:0 auto">'
+        '<h1 style="font-size:22px;margin:0 0 16px">Моя подписка</h1>'
+        '<div style="background:#fff;border:1px solid #e3e8ef;border-radius:16px;padding:20px">'
+        + status + code_block + bot_row +
+        '</div>'
+        '<p style="text-align:center;color:#64748b;font-size:13px;margin-top:20px">'
+        '<a href="/" style="color:#64748b">На главную</a></p>'
+        '</div></body></html>'
+    )
+    resp = HTMLResponse(html)
     _apply_sid_cookie(resp, sid)
     return resp
 
@@ -3881,7 +3982,7 @@ async def recover_access(response: Response, email: str = Form(...)):
     email_clean = email.strip().lower()
     row = await asyncio.to_thread(_find_session_by_email, email_clean)
     if row:
-        response.set_cookie("sid", row["session_id"], max_age=60 * 60 * 24 * 365, httponly=True, samesite="lax", secure=IS_HTTPS)
+        response.set_cookie("sid", row["session_id"], domain=_cookie_domain(), max_age=60 * 60 * 24 * 365, httponly=True, samesite="lax", secure=IS_HTTPS)
         _invalidate_user(row["session_id"])
         return {"status": "ok", "message": "Доступ восстановлен!"}
     raise HTTPException(404, "Подписка не найдена")
@@ -4043,6 +4144,56 @@ async def pay_page(request: Request, response: Response, sid: Optional[str] = Co
     html = f'<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Оплата подписки</title><style>body{{font-family:-apple-system,sans-serif;max-width:640px;margin:0 auto;padding:20px;color:#1b2430}}.card{{background:#fff;border:1px solid #e3e8ef;border-radius:14px;padding:18px;margin-top:14px}}input{{width:100%;padding:12px;border:1px solid #e3e8ef;border-radius:10px;margin:8px 0;font-size:16px}}button,.btn{{display:inline-block;padding:12px 16px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-size:16px;font-weight:600;cursor:pointer;margin-top:8px;text-decoration:none}}.hint{{font-size:13px;color:#6b7785;margin-top:10px}}code{{background:#f5f7fb;padding:2px 6px;border-radius:6px}}</style></head><body><h1>Подписка «Безлимит» — {PRICE_RUB} ₽</h1>{body}<p class="hint"><a href="/">На главную</a></p></body></html>'
     out = HTMLResponse(html)
     return _apply_sid_cookie(out, sid)
+
+
+@app.get("/diag/activate", include_in_schema=False)
+async def diag_activate(request: Request, token: str = "", payment_id: str = "", sid: str = "", days: int = 0, force: int = 0, sid_cookie: Optional[str] = Cookie(None)):
+    """Ручная активация подписки без запроса к ЮKassa.
+
+    Владелец видит в ЛК ЮKassa платёж succeeded, берёт payment_id и открывает эту
+    ссылку в том браузере, где нужна подписка: сессия берётся из cookie, а если
+    её нет — из записи платежа в БД. force=1 активирует даже при payments_enabled=0.
+    """
+    _require_diag(request, token)
+    if not PAYMENTS_ENABLED and not force:
+        raise HTTPException(503, "Платежи не настроены (добавьте force=1)")
+    target = (sid or sid_cookie or "").strip()
+    row = None
+    if payment_id:
+        try:
+            row = await asyncio.to_thread(_fetch_payment_row, payment_id.strip())
+        except Exception as e:
+            log.warning("diag activate: БД %s", e)
+        if row is not None and not target:
+            target = (row["session_id"] or "").strip()
+    if not target:
+        raise HTTPException(400, detail={"message": "Нет сессии: открывайте ссылку в нужном браузере или добавьте sid="})
+    d = days if days > 0 else UNLIMITED_DAYS
+    try:
+        until = await asyncio.to_thread(_activate_days_sync, target, d)
+    except Exception as e:
+        log.warning("diag activate: %s", e)
+        raise HTTPException(500, detail={"message": f"Не удалось активировать: {e}"})
+    if payment_id:
+        try:
+            await asyncio.to_thread(_mark_payment_succeeded, payment_id.strip())
+        except Exception:
+            pass
+    code = ""
+    try:
+        info = await asyncio.to_thread(_ensure_code_sync, target)
+        code = str(info.get("code") or "")
+    except Exception:
+        code = ""
+    log.info("diag activate: session=%s days=%d payment=%s", target, d, payment_id)
+    return {
+        "ok": True,
+        "session_id": target,
+        "payment_id": payment_id,
+        "days": d,
+        "until": until,
+        "access_code": code,
+    }
 
 
 @app.get("/claim", include_in_schema=False)
