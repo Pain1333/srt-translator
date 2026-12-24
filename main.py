@@ -1,4 +1,5 @@
 import io, os, re, json, uuid, time, copy, hashlib, logging, asyncio, ipaddress, types, socket
+import shutil
 import contextlib, tempfile, unicodedata, random, importlib.util
 import sqlite3
 from collections import Counter, OrderedDict
@@ -249,8 +250,9 @@ GIGACHAT_POLISH_TIMEOUT = max(5, int(_clean_env("GIGACHAT_POLISH_TIMEOUT", "20")
 GIGACHAT_MAX_TOKENS = max(400, int(_clean_env("GIGACHAT_MAX_TOKENS", "2500")))
 POLISH_BACKOFF_SEC = max(30, int(_clean_env("POLISH_BACKOFF_SEC", "300")))
 GIGACHAT_PROBE_TIMEOUT = max(5, int(_clean_env("GIGACHAT_PROBE_TIMEOUT", "25")))
+GIGACHAT_PING_TIMEOUT    = max(3,   int(_clean_env("GIGACHAT_PING_TIMEOUT",    "8")))
 GIGACHAT_FATAL_BLOCK_SEC = max(300, int(_clean_env("GIGACHAT_FATAL_BLOCK_SEC", "21600")))
-GIGACHAT_REPROBE_SEC = max(0, int(_clean_env("GIGACHAT_REPROBE_SEC", "300")))
+GIGACHAT_REPROBE_SEC = max(0, int(_clean_env("GIGACHAT_REPROBE_SEC", "60")))
 
 cloudru_client = None
 if CLOUDRU_API_KEY:
@@ -262,6 +264,9 @@ if CLOUDRU_API_KEY:
 _gigachat_ok = True
 _gigachat_block_until = 0.0
 _gigachat_fatal_reason = ""
+_gigachat_last_error = ""
+_gigachat_last_probe_ms = 0
+_gigachat_last_probe_at = 0.0
 
 
 def _gigachat_available() -> bool:
@@ -580,33 +585,48 @@ async def _keepalive_loop():
 
 
 async def _probe_gigachat():
-    global _gigachat_ok, _gigachat_block_until, _gigachat_fatal_reason
+    global _gigachat_ok, _gigachat_block_until, _gigachat_fatal_reason, _gigachat_last_error, _gigachat_last_probe_ms, _gigachat_last_probe_at
     if not cloudru_client:
         _gigachat_ok = False
+        _gigachat_last_error = "CLOUDRU_API_KEY не задан"
         return
+    started = time.time()
     try:
-        await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "user", "content": "ping"}], max_tokens=1, temperature=0, timeout=GIGACHAT_PROBE_TIMEOUT), timeout=GIGACHAT_PROBE_TIMEOUT + 5)
+        await asyncio.wait_for(
+            cloudru_client.chat.completions.create(
+                model=GIGACHAT_MODEL,
+                messages=[{"role": "user", "content": "ping"}],
+                max_tokens=1, temperature=0,
+                timeout=float(GIGACHAT_PING_TIMEOUT),
+            ),
+            timeout=float(GIGACHAT_PING_TIMEOUT) + 2,
+        )
         _gigachat_ok = True
         _breaker_gigachat.record_success()
         _breaker_hybrid.record_success()
         _gigachat_block_until = 0.0
         _gigachat_fatal_reason = ""
-        log.info("GigaChat probe OK")
+        _gigachat_last_error = ""
+        _gigachat_last_probe_ms = int((time.time() - started) * 1000)
+        _gigachat_last_probe_at = time.time()
+        log.info("GigaChat probe OK: model=%s, %d мс", GIGACHAT_MODEL, _gigachat_last_probe_ms)
     except Exception as e:
+        _gigachat_last_probe_ms = int((time.time() - started) * 1000)
+        _gigachat_last_probe_at = time.time()
+        _gigachat_last_error = f"{type(e).__name__}: {e}"[:200]
         status = getattr(e, "status_code", None)
         if status in (401, 402, 403, 404):
-            # ошибка конфигурации, а не сети: не репайсим каждые 30 с
             _gigachat_ok = False
             _gigachat_fatal_reason = f"HTTP {status}: {e}"
             _gigachat_block_until = time.time() + GIGACHAT_FATAL_BLOCK_SEC
-            log.error("GigaChat: ошибка конфигурации HTTP %s (model=%s) — движок выключен на %d мин, перепроверка остановлена: %s", status, GIGACHAT_MODEL, GIGACHAT_FATAL_BLOCK_SEC // 60, e)
+            log.error("GigaChat: ошибка конфигурации HTTP %s (model=%s) — движок выключен на %d мин: %s", status, GIGACHAT_MODEL, GIGACHAT_FATAL_BLOCK_SEC // 60, e)
         else:
             _gigachat_block_until = time.time() + 60
-            log.warning("GigaChat probe failed: %s (blocked 60s)", e)
+            log.warning("GigaChat probe failed через %d мс: %s (blocked 60s)", _gigachat_last_probe_ms, e)
 
 
 async def _gigachat_reprobe_loop():
-    global _gigachat_ok, _gigachat_block_until, _gigachat_fatal_reason
+    global _gigachat_ok, _gigachat_block_until, _gigachat_fatal_reason, _gigachat_last_error, _gigachat_last_probe_at
     while True:
         await asyncio.sleep(max(30, GIGACHAT_REPROBE_SEC))
         if not cloudru_client or GIGACHAT_REPROBE_SEC <= 0:
@@ -623,15 +643,19 @@ async def _gigachat_reprobe_loop():
                     max_tokens=1, temperature=0,
                     extra_body={"provider": {"sort": GIGACHAT_SORT}} if GIGACHAT_SORT else None,
                 ),
-                timeout=float(GIGACHAT_PROBE_TIMEOUT),
+                timeout=float(GIGACHAT_PING_TIMEOUT),
             )
             _gigachat_ok = True
             _gigachat_block_until = 0.0
             _gigachat_fatal_reason = ""
             _breaker_gigachat.open_until = 0.0
             _breaker_hybrid.open_until = 0.0
+            _gigachat_last_error = ""
+            _gigachat_last_probe_at = time.time()
             log.info("GigaChat reprobe OK — enabled again")
         except Exception as e:
+            _gigachat_last_error = f"{type(e).__name__}: {e}"[:200]
+            _gigachat_last_probe_at = time.time()
             status = getattr(e, "status_code", None)
             if status in (401, 402, 403, 404):
                 _gigachat_ok = False
@@ -693,6 +717,37 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Subtitle Translator", lifespan=lifespan)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+# Пользователь заливает index.html в корень, а Jinja2Templates читает templates/.
+# Подменяем заглушку загруженным шаблоном, если он больше.
+def _sync_index_template() -> None:
+    try:
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
+        tpl = os.path.join("templates", "index.html")
+        if not os.path.exists(root):
+            return
+        root_size = os.path.getsize(root)
+        tpl_size = os.path.getsize(tpl) if os.path.exists(tpl) else 0
+        if root_size > tpl_size + 1000:
+            shutil.copyfile(root, tpl)
+            log.info("templates/index.html обновлён из index.html (%d → %d байт)", tpl_size, root_size)
+            for _name in ("translate_format.html", "base.html"):
+                _r = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
+                _t = os.path.join("templates", _name)
+                try:
+                    if os.path.exists(_r):
+                        _rs = os.path.getsize(_r)
+                        _ts = os.path.getsize(_t) if os.path.exists(_t) else 0
+                        if _rs > _ts + 500:
+                            shutil.copyfile(_r, _t)
+                            log.info("templates/%s обновлён из корня (%d → %d байт)", _name, _ts, _rs)
+                except Exception as _e:
+                    log.warning("sync %s: %s", _name, _e)
+    except Exception as e:
+        log.warning("sync index template: %s", e)
+
+
+_sync_index_template()
+
 templates = Jinja2Templates(directory="templates")
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
@@ -3150,7 +3205,7 @@ async def index(request: Request, response: Response, sid: Optional[str] = Cooki
     sid = sid or uuid.uuid4().hex
     user = await aget_user(sid) or await aget_or_create_user(sid)
     unlimited = await ais_unlimited(sid)
-    resp = templates.TemplateResponse("index.html", {"request": request, "languages": LANGUAGES, "engines": ENGINES, "unlimited": unlimited, "free_trials_used": user["free_trials_used"], "free_trials_total": FREE_TRIALS, "trials_left": max(0, FREE_TRIALS - user["free_trials_used"]), "canonical_url": f"{BASE_URL}/", "max_files": MAX_FILES_PER_REQUEST, "payments_enabled": PAYMENTS_ENABLED, "yandexgpt_available": bool(yandexgpt_client), "gigachat_available": _gigachat_available()})
+    resp = templates.TemplateResponse("index.html", {"request": request, "languages": LANGUAGES, "engines": ENGINES, "unlimited": unlimited, "free_trials_used": user["free_trials_used"], "free_trials_total": FREE_TRIALS, "trials_left": max(0, FREE_TRIALS - user["free_trials_used"]), "canonical_url": f"{BASE_URL}/", "max_files": MAX_FILES_PER_REQUEST, "payments_enabled": PAYMENTS_ENABLED, "yandexgpt_available": bool(yandexgpt_client), "gigachat_available": _gigachat_available(), "gigachat_reason": (_gigachat_fatal_reason or _gigachat_last_error), "gigachat_retry_in": max(0, int(_gigachat_block_until - time.time()))})
     _apply_sid_cookie(resp, sid)
     if unlimited and ACCESS_CODE_ENABLED:
         code = ""
@@ -4790,6 +4845,24 @@ async def diag_last_link(token: str = "", sid: str = "", request: Request = None
         return {"ok": False, "reason": str(e)[:200]}
 
 
+@app.get("/engines")
+async def engines_state():
+    """Публичное состояние движков (без секретов) — для живого статуса на сайте."""
+    return {
+        "gigachat": {
+            "available": _gigachat_available(),
+            "enabled": bool(cloudru_client),
+            "model": GIGACHAT_MODEL,
+            "reason": _gigachat_fatal_reason or _gigachat_last_error,
+            "last_probe_ms": _gigachat_last_probe_ms,
+            "retry_in_sec": max(0, int(_gigachat_block_until - time.time())),
+            "recheck_sec": GIGACHAT_REPROBE_SEC,
+        },
+        "yandex": {"available": bool(yandexgpt_client) and not _breaker_yandex.is_open()},
+        "now": time.time(),
+    }
+
+
 @app.get("/diag/engines")
 async def diag_engines(request: Request):
     """Состояние движков перевода: брейкеры, backoff, батчи."""
@@ -4813,6 +4886,11 @@ async def diag_engines(request: Request):
             "breaker_open": _breaker_gigachat.is_open(),
             "model": GIGACHAT_MODEL,
             "batch": GIGACHAT_BATCH_SIZE,
+            "fatal_reason": _gigachat_fatal_reason,
+            "last_error": _gigachat_last_error,
+            "last_probe_ms": _gigachat_last_probe_ms,
+            "last_probe_at": _gigachat_last_probe_at,
+            "retry_sec": GIGACHAT_REPROBE_SEC,
         },
         "batch_concurrency": BATCH_CONCURRENCY,
         "now": time.time(),
