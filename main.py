@@ -28,7 +28,22 @@ from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from yookassa import Payment, Configuration
 
-from database import init_db, get_db, redeem_code_atomic
+from database import init_db, get_db
+
+# redeem_code_atomic появился позже; старый database.py не должен ронять импорт
+try:
+    from database import redeem_code_atomic as _redeem_atomic_fs
+    _REDEEM_ATOMIC_OK = True
+except Exception:
+    _redeem_atomic_fs = None
+    _REDEEM_ATOMIC_OK = False
+
+
+def redeem_code_atomic(code: str, sid: str, days: int):
+    if not _REDEEM_ATOMIC_OK or _redeem_atomic_fs is None:
+        raise RuntimeError("database.py не поддерживает атомарное погашение кода")
+    return _redeem_atomic_fs(code, sid, days)
+
 
 try:
     from database import (
@@ -262,7 +277,7 @@ def _mark_gigachat_dead(reason: str, block_sec: int = 3600):
 
 FREE_TRIALS = 3
 UNLIMITED_DAYS = 30
-ACCESS_CODE_ENABLED = _ACCESS_CODE_DB_OK and _clean_env("ACCESS_CODE_ENABLED", "1") == "1"
+ACCESS_CODE_ENABLED = _ACCESS_CODE_DB_OK and _REDEEM_ATOMIC_OK and _clean_env("ACCESS_CODE_ENABLED", "1") == "1"
 ACCESS_CODE_DAYS = max(1, int(_clean_env("ACCESS_CODE_DAYS", str(UNLIMITED_DAYS))))
 PRICE_RUB = "299.00"
 MAX_FILES_PER_REQUEST = 5
@@ -290,6 +305,8 @@ YANDEX_BATCH_SIZE = max(1, int(_clean_env("YANDEX_BATCH_SIZE", "40")))
 GIGACHAT_BATCH_SIZE = max(1, int(_clean_env("GIGACHAT_BATCH_SIZE", "20")))
 BATCH_CONCURRENCY = max(1, int(_clean_env("BATCH_CONCURRENCY", "4")))
 YANDEX_CONCURRENCY = max(1, int(_clean_env("YANDEX_CONCURRENCY", "4")))
+YANDEX_TIMEOUT = float(_clean_env("YANDEX_TIMEOUT", "35"))
+YANDEX_TIMEOUT_SINGLE = float(_clean_env("YANDEX_TIMEOUT_SINGLE", "25"))
 CACHE_MEM_MAX = 10000
 USER_CACHE_TTL = 5.0
 
@@ -606,7 +623,7 @@ async def _cleanup_payment_locks():
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
-    if not _ACCESS_CODE_DB_OK:
+    if not ACCESS_CODE_ENABLED:
         log.warning("database.py без таблицы access_codes — коды доступа отключены. Задеплойте новый database.py")
     _ensure_ip_trials_table()
     log.info("DB init. Yandex=%s (model=%s), Giga=%s, Pay=%s, batch=%d, conc=%d", bool(yandexgpt_client), YC_MODEL, bool(cloudru_client), PAYMENTS_ENABLED, YANDEX_BATCH_SIZE, YANDEX_CONCURRENCY)
@@ -652,17 +669,17 @@ async def _security_headers(request: Request, call_next):
 
 @app.middleware("http")
 async def _canonical_host(request: Request, call_next):
-    """www и http — один канонический адрес, чтобы сессия не разъезжалась."""
+    """www -> канонический хост. Схему не трогаем: TLS снимает прокси, а
+    request.url.scheme внутри контейнера всегда 'http' -> редирект на себя
+    давал ERR_TOO_MANY_REDIRECTS."""
     if _BASE_HOST and request.method in ("GET", "HEAD"):
         raw = (request.headers.get("host") or "").strip().lower()
         host = raw.split(":")[0]
-        to_host = bool(host and host != _BASE_HOST and (host == "www." + _BASE_HOST or _BASE_HOST == "www." + host))
-        to_scheme = bool(host == _BASE_HOST and BASE_URL.startswith("https://") and request.url.scheme == "http")
-        if to_host or to_scheme:
+        if host and host != _BASE_HOST and (host == "www." + _BASE_HOST or _BASE_HOST == "www." + host):
             url = BASE_URL + request.url.path
             if request.url.query:
                 url += "?" + request.url.query
-            return Response(status_code=301, headers={"Location": url})
+            return Response(status_code=301, headers={"Location": url, "Cache-Control": "no-store"})
     return await call_next(request)
 
 
@@ -1144,7 +1161,7 @@ async def translate_yandexgpt(text: str, target_lang: str, glossary: Optional[Di
     system_prompt = f"Ты профессиональный переводчик субтитров на {LANGUAGES.get(target_lang, target_lang)}. Сохраняй стиль, имена, термины. Верни только перевод без пояснений.{TONES.get(tone, '')}{glossary_block}"
     try:
         async with _yandex_sem:
-            resp = await asyncio.wait_for(yandexgpt_client.chat.completions.create(model=_yc_model_uri(), messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": text}], temperature=0.2, max_tokens=2000), timeout=45.0)
+            resp = await asyncio.wait_for(yandexgpt_client.chat.completions.create(model=_yc_model_uri(), messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": text}], temperature=0.2, max_tokens=2000), timeout=YANDEX_TIMEOUT_SINGLE)
         out = (resp.choices[0].message.content or "").strip()
         if out:
             _breaker_yandex.record_success()
@@ -1218,6 +1235,7 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str, context:
         prompt = f"{glossary_block}\n{numbered}" if glossary_block else numbered
         _force_ru = False
         rate_limited = False
+        stop_split = False
         for attempt in range(retries + 1):
             if _breaker_yandex.is_open() or time.time() < _yandex_fatal_until:
                 return list(chunk)
@@ -1226,7 +1244,7 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str, context:
             try:
                 max_tokens = min(4000, max(1200, len(chunk) * 150))
                 async with _yandex_sem:
-                    resp = await asyncio.wait_for(yandexgpt_client.chat.completions.create(model=_yc_model_uri(), messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}], temperature=0.2, max_tokens=max_tokens), timeout=60.0)
+                    resp = await asyncio.wait_for(yandexgpt_client.chat.completions.create(model=_yc_model_uri(), messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}], temperature=0.2, max_tokens=max_tokens), timeout=YANDEX_TIMEOUT)
                 out = _parse_numbered_lines(resp.choices[0].message.content or "", len(chunk))
                 if out is not None:
                     noop_pct = sum(1 for a, b in zip(chunk, out) if a.strip() == b.strip()) / max(1, len(chunk))
@@ -1243,6 +1261,7 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str, context:
             except asyncio.TimeoutError:
                 _breaker_yandex.record_failure()
                 log.warning("YandexGPT timeout len=%d", len(chunk))
+                stop_split = True
             except Exception as e:
                 status = getattr(e, "status_code", None)
                 if status in (401, 402, 403, 404):
@@ -1263,7 +1282,7 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str, context:
                 await asyncio.sleep(0.3)
         if rate_limited:
             return list(chunk)
-        if len(chunk) <= 1:
+        if len(chunk) <= 1 or stop_split:
             return list(chunk)
         mid = len(chunk) // 2
         left = await _chunk(chunk[:mid])
@@ -1895,6 +1914,8 @@ TASKS: Dict[str, Task] = {}
 
 _BG: "set" = set()
 
+_TASK_HANDLES: Dict[str, "asyncio.Task"] = {}
+
 
 def spawn(coro):
     """Запускает фоновую задачу, удерживая сильную ссылку (GC не убьёт)."""
@@ -1910,6 +1931,14 @@ def spawn(coro):
             log.error("Фоновая задача завершилась с ошибкой: %r", _exc)
 
     t.add_done_callback(_done)
+    return t
+
+
+def spawn_task(task_id: str, coro):
+    """spawn() + запоминаем asyncio.Task, чтобы уметь убивать задачу по task_id."""
+    t = spawn(coro)
+    _TASK_HANDLES[task_id] = t
+    t.add_done_callback(lambda _t: _TASK_HANDLES.pop(task_id, None))
     return t
 
 
@@ -1990,12 +2019,41 @@ def _check_task(task_id, sid):
     return task
 
 
-def _acquire_task_slot(sid: str) -> None:
+async def _stop_task(task_id: str, reason: str = "Заменено новым запросом") -> None:
+    """Реально гасит задачу: отменяет asyncio.Task, освобождает память, возвращает попытку."""
+    t = TASKS.get(task_id)
+    if not t or t.status in ("done", "error"):
+        return
+    t.cancelled = True
+    h = _TASK_HANDLES.pop(task_id, None)
+    if h is not None and not h.done():
+        h.cancel()
+        with contextlib.suppress(BaseException):
+            await h
+    refund = bool(t.trial_consumed)
+    t.trial_consumed = False
+    t.status = "error"
+    t.stage = "error"
+    t.error = reason
+    t.message = reason
+    t.structured = []
+    t.parsed_raw = None
+    with contextlib.suppress(Exception):
+        _cleanup_task_files(t)
+    if refund:
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(
+                _refund_trial_both, t.sid, getattr(t, "client_ip", ""), getattr(t, "client_bucket", "")
+            )
+    log.info("Task %s остановлена: %s", task_id, reason)
+
+
+async def _acquire_task_slot(sid: str) -> None:
     cleanup_tasks()
-    for v in TASKS.values():
+    for _tid, v in list(TASKS.items()):
         if v.sid == sid and v.status not in ("done", "error"):
-            v.cancelled = True
-    active_global = sum(1 for v in TASKS.values() if v.status not in ("done", "error") and not v.cancelled)
+            await _stop_task(_tid, "Заменено новым запросом")
+    active_global = sum(1 for v in TASKS.values() if v.status not in ("done", "error"))
     if active_global >= MAX_CONCURRENT_TASKS_GLOBAL:
         raise HTTPException(429, detail={"message": "Сервер занят, попробуйте через минуту", "action": "retry_later"})
 
@@ -2633,6 +2691,21 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
         if task.engine_substituted:
             task.message += f" (GigaChat недоступен — перевёл {task.engine})"
         log.info("Done %s: engine=%s retimed=%d fallback=%d lines=%d", task_id, engine, task.retimed, task.cps_stats["fallback_count"], len(all_rows))
+    except asyncio.CancelledError:
+        if tmp_path and os.path.exists(tmp_path):
+            with contextlib.suppress(Exception):
+                os.unlink(tmp_path)
+        if task.trial_consumed:
+            task.trial_consumed = False
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(_refund_trial_both, task.sid, getattr(task, "client_ip", ""), getattr(task, "client_bucket", ""))
+        task.status = "error"
+        task.stage = "error"
+        task.error = "Отменено"
+        task.message = "Отменено"
+        task.structured = []
+        task.parsed_raw = None
+        raise
     except TaskCancelled:
         if tmp_path and os.path.exists(tmp_path):
             try:
@@ -3069,7 +3142,7 @@ async def start(request: Request, response: Response, files: List[UploadFile] = 
                 raise HTTPException(403, detail={"message": "Попытки исчерпаны. Платежи недоступны.", "action": "wait"})
 
     try:
-        _acquire_task_slot(sid)
+        await _acquire_task_slot(sid)
     except HTTPException:
         if trial_consumed:
             await asyncio.to_thread(_refund_trial_both, sid, client_ip, client_bucket)
@@ -3088,7 +3161,7 @@ async def start(request: Request, response: Response, files: List[UploadFile] = 
     if engine != requested:
         new_task.engine_substituted = True
     TASKS[task_id] = new_task
-    spawn(translate_batch(task_id, files_data, target_lang, output_format, is_bilingual, engine))
+    spawn_task(task_id, translate_batch(task_id, files_data, target_lang, output_format, is_bilingual, engine))
     sid_left = await atrials_left(sid)
     ip_left = await aip_trials_left(request)
     trials_left = sid_left if sid_left is None else min(sid_left, ip_left)
@@ -3151,7 +3224,7 @@ async def start_video(request: Request, response: Response, file: UploadFile = F
         raise HTTPException(400, detail={"message": f"Распознавание: {e}", "action": "replace_file"})
 
     try:
-        _acquire_task_slot(sid)
+        await _acquire_task_slot(sid)
     except HTTPException:
         if trial_consumed:
             await asyncio.to_thread(_refund_trial_both, sid, client_ip, client_bucket)
@@ -3170,7 +3243,7 @@ async def start_video(request: Request, response: Response, file: UploadFile = F
     if engine != requested:
         new_task.engine_substituted = True
     TASKS[task_id] = new_task
-    spawn(translate_batch(task_id, files_data, target_lang, output_format, bilingual in ("1", "true", "on"), engine))
+    spawn_task(task_id, translate_batch(task_id, files_data, target_lang, output_format, bilingual in ("1", "true", "on"), engine))
     sid_left = await atrials_left(sid)
     ip_left = await aip_trials_left(request)
     trials_left = sid_left if sid_left is None else min(sid_left, ip_left)
@@ -3438,7 +3511,7 @@ async def start_video_url(request: Request, response: Response, url: str = Form(
         raise HTTPException(400, detail={"message": f"Распознавание: {e}", "action": "replace_file"})
 
     try:
-        _acquire_task_slot(sid)
+        await _acquire_task_slot(sid)
     except HTTPException:
         if trial_consumed:
             await asyncio.to_thread(_refund_trial_both, sid, client_ip, client_bucket)
@@ -3457,7 +3530,7 @@ async def start_video_url(request: Request, response: Response, url: str = Form(
     if engine != requested:
         new_task.engine_substituted = True
     TASKS[task_id] = new_task
-    spawn(translate_batch(task_id, files_data, target_lang, output_format, bilingual in ("1", "true", "on"), engine))
+    spawn_task(task_id, translate_batch(task_id, files_data, target_lang, output_format, bilingual in ("1", "true", "on"), engine))
     sid_left = await atrials_left(sid)
     ip_left = await aip_trials_left(request)
     trials_left = sid_left if sid_left is None else min(sid_left, ip_left)
@@ -3469,11 +3542,14 @@ async def progress(task_id: str, request: Request, sid: Optional[str] = Cookie(N
     task = _check_task(task_id, sid)
 
     async def stream():
+        yield "retry: 2000\n\n"
         last_sent = None
         last_ping = time.time()
         last_user_check = 0.0
         trials_cached = None
         while True:
+            if await request.is_disconnected():
+                break
             now = time.time()
             if now - last_ping >= 10.0:
                 yield ": ping\n\n"
@@ -3581,8 +3657,8 @@ async def cancel_task(task_id: str, request: Request, sid: Optional[str] = Cooki
     task = _check_task(task_id, sid)
     if task.status in ("done", "error"):
         raise HTTPException(400, "Задача уже завершена")
-    task.cancelled = True
-    return {"status": "cancelling"}
+    await _stop_task(task_id, "Отменено пользователем")
+    return {"status": "cancelled"}
 
 
 @app.post("/download-with-edits/{task_id}")
