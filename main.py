@@ -244,8 +244,10 @@ def _normalize_gigachat_model(name: str) -> str:
 GIGACHAT_MODEL = _normalize_gigachat_model(GIGACHAT_MODEL)
 GIGACHAT_CONTEXT = int(_clean_env("GIGACHAT_CONTEXT", "3"))
 GIGACHAT_SORT = _clean_env("GIGACHAT_SORT", "")
-GIGACHAT_TIMEOUT = max(5, int(_clean_env("GIGACHAT_TIMEOUT", "45")))
-GIGACHAT_POLISH_TIMEOUT = max(5, int(_clean_env("GIGACHAT_POLISH_TIMEOUT", str(GIGACHAT_TIMEOUT))))
+GIGACHAT_TIMEOUT = max(5, int(_clean_env("GIGACHAT_TIMEOUT", "25")))
+GIGACHAT_POLISH_TIMEOUT = max(5, int(_clean_env("GIGACHAT_POLISH_TIMEOUT", "20")))
+GIGACHAT_MAX_TOKENS = max(400, int(_clean_env("GIGACHAT_MAX_TOKENS", "2500")))
+POLISH_BACKOFF_SEC = max(30, int(_clean_env("POLISH_BACKOFF_SEC", "300")))
 GIGACHAT_PROBE_TIMEOUT = max(5, int(_clean_env("GIGACHAT_PROBE_TIMEOUT", "25")))
 GIGACHAT_FATAL_BLOCK_SEC = max(300, int(_clean_env("GIGACHAT_FATAL_BLOCK_SEC", "21600")))
 GIGACHAT_REPROBE_SEC = max(0, int(_clean_env("GIGACHAT_REPROBE_SEC", "300")))
@@ -273,6 +275,37 @@ def _mark_gigachat_dead(reason: str, block_sec: int = 3600):
     _breaker_gigachat.open_until = time.time() + block_sec
     _breaker_hybrid.open_until = time.time() + block_sec
     log.warning("GigaChat disabled: %s", reason)
+
+
+_polish_block_until = 0.0
+
+
+def _is_timeout_error(e: BaseException) -> bool:
+    """openai бросает APITimeoutError (не asyncio.TimeoutError) — ловим оба."""
+    if isinstance(e, (asyncio.TimeoutError, TimeoutError)):
+        return True
+    if "timeout" in type(e).__name__.lower():
+        return True
+    if getattr(e, "status_code", None) in (408, 504):
+        return True
+    txt = str(e).lower()
+    return "timed out" in txt or "timeout" in txt
+
+
+def _mark_polish_dead(reason: str, block_sec: int = POLISH_BACKOFF_SEC) -> None:
+    """Отключает только «полировку» Гибрида: перевод идёт базовым движком."""
+    global _polish_block_until
+    _polish_block_until = time.time() + block_sec
+    log.warning("GigaChat polish off %d s: %s", block_sec, reason)
+
+
+def _polish_available() -> bool:
+    return _gigachat_available() and time.time() >= _polish_block_until
+
+
+def _giga_max_tokens(n: int) -> int:
+    """Чем меньше строк в запросе, тем меньше токенов — модель отвечает быстрее."""
+    return int(min(GIGACHAT_MAX_TOKENS, max(400, n * 80)))
 
 
 FREE_TRIALS = 3
@@ -304,10 +337,10 @@ _PAYMENT_LOCK_TTL = 300
 TRIAL_REFUND_FALLBACK_RATIO = min(1.0, max(0.0, float(_clean_env("TRIAL_REFUND_FALLBACK_RATIO", "0.9"))))
 
 # === СКОРОСТЬ ===
-YANDEX_BATCH_SIZE = max(1, int(_clean_env("YANDEX_BATCH_SIZE", "40")))
+YANDEX_BATCH_SIZE = max(1, int(_clean_env("YANDEX_BATCH_SIZE", "25")))
 GIGACHAT_BATCH_SIZE = max(1, int(_clean_env("GIGACHAT_BATCH_SIZE", "20")))
-BATCH_CONCURRENCY = max(1, int(_clean_env("BATCH_CONCURRENCY", "4")))
-YANDEX_CONCURRENCY = max(1, int(_clean_env("YANDEX_CONCURRENCY", "4")))
+BATCH_CONCURRENCY = max(1, int(_clean_env("BATCH_CONCURRENCY", "6")))
+YANDEX_CONCURRENCY = max(1, int(_clean_env("YANDEX_CONCURRENCY", "8")))
 YANDEX_TIMEOUT = float(_clean_env("YANDEX_TIMEOUT", "35"))
 YANDEX_TIMEOUT_SINGLE = float(_clean_env("YANDEX_TIMEOUT_SINGLE", "25"))
 CACHE_MEM_MAX = 10000
@@ -535,8 +568,11 @@ async def _keepalive_loop():
     while True:
         await asyncio.sleep(45)
         try:
-            import urllib.request as _ur
-            await asyncio.to_thread(_ur.urlopen, BASE_URL + "/health", 3)
+            if _SHARED_HTTP_CLIENT is not None and not _SHARED_HTTP_CLIENT.is_closed:
+                await _SHARED_HTTP_CLIENT.get(BASE_URL + "/health", timeout=5.0)
+            else:
+                async with httpx.AsyncClient(timeout=5.0) as _c:
+                    await _c.get(BASE_URL + "/health")
         except Exception:
             pass
 
@@ -1371,6 +1407,7 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str, context:
 
 
 async def translate_gigachat_batch(texts: List[str], target_lang: str, context: List[str] = None, glossary: Optional[Dict[str, str]] = None, retries: int = 0, tone: str = "neutral") -> List[str]:
+    global _polish_block_until
     if not texts:
         return texts
     if not cloudru_client:
@@ -1422,7 +1459,7 @@ async def translate_gigachat_batch(texts: List[str], target_lang: str, context: 
         prompt = f"{ctx_block}{glossary_block}\nПереведи на язык «{LANGUAGES.get(target_lang, target_lang)}». Сохраняй стиль.{TONES.get(tone, '')}{force} Отвечай строго «1. <текст>».\n\n{numbered}"
         async with _giga_sem:
             try:
-                resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты переводчик субтитров."}, {"role": "user", "content": prompt}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}} if GIGACHAT_SORT else None), timeout=float(GIGACHAT_TIMEOUT))
+                resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты переводчик субтитров."}, {"role": "user", "content": prompt}], temperature=0.3, max_tokens=_giga_max_tokens(len(_d_uniq)), extra_body={"provider": {"sort": GIGACHAT_SORT}} if GIGACHAT_SORT else None), timeout=float(GIGACHAT_TIMEOUT))
                 out = _parse_numbered_lines(resp.choices[0].message.content or "", len(_d_uniq))
                 if out is not None:
                     noop = sum(1 for a, b in zip(_d_uniq, out) if a.strip() == b.strip()) / max(1, len(_d_uniq))
@@ -1430,6 +1467,7 @@ async def translate_gigachat_batch(texts: List[str], target_lang: str, context: 
                         _force_g = True
                         continue
                     _breaker_gigachat.record_success()
+                    _polish_block_until = 0.0
                     for o, t in zip(_d_uniq, out):
                         if t:
                             await acache_set(o, "auto", target_lang, "gigachat", t, tone, glossary)
@@ -1439,6 +1477,9 @@ async def translate_gigachat_batch(texts: List[str], target_lang: str, context: 
                 _mark_gigachat_dead("batch timeout", 120)
                 break
             except Exception as e:
+                if _is_timeout_error(e):
+                    _mark_gigachat_dead(f"batch timeout ({type(e).__name__})", 120)
+                    break
                 status = getattr(e, "status_code", None)
                 if status in (401, 402, 403, 404):
                     _mark_gigachat_dead(f"HTTP {status}", 3600)
@@ -1454,7 +1495,7 @@ async def translate_gigachat_batch(texts: List[str], target_lang: str, context: 
 
 
 async def translate_gigachat_polish_batch(originals: List[str], base_translations: List[str], target_lang: str, glossary: Optional[Dict[str, str]] = None, retries: int = 0, tone: str = "neutral") -> List[str]:
-    if not cloudru_client or not base_translations or not _gigachat_available():
+    if not cloudru_client or not base_translations or not _polish_available():
         return base_translations
     glossary_block = ""
     if glossary:
@@ -1467,15 +1508,18 @@ async def translate_gigachat_polish_batch(originals: List[str], base_translation
             break
         async with _giga_sem:
             try:
-                resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты редактор субтитров."}, {"role": "user", "content": prompt}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}} if GIGACHAT_SORT else None), timeout=float(GIGACHAT_POLISH_TIMEOUT))
+                resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты редактор субтитров."}, {"role": "user", "content": prompt}], temperature=0.3, max_tokens=_giga_max_tokens(len(base_translations)), extra_body={"provider": {"sort": GIGACHAT_SORT}} if GIGACHAT_SORT else None), timeout=float(GIGACHAT_POLISH_TIMEOUT))
                 out = _parse_numbered_lines(resp.choices[0].message.content or "", len(base_translations))
                 if out is not None:
                     _breaker_hybrid.record_success()
                     return out
             except asyncio.TimeoutError:
-                _mark_gigachat_dead("polish timeout", 120)
+                _mark_polish_dead("polish timeout")
                 break
             except Exception as e:
+                if _is_timeout_error(e):
+                    _mark_polish_dead(f"polish timeout ({type(e).__name__})")
+                    break
                 status = getattr(e, "status_code", None)
                 if status in (401, 402, 403, 404):
                     _mark_gigachat_dead(f"polish HTTP {status}", 3600)
@@ -1496,7 +1540,7 @@ async def translate_hybrid(text: str, target_lang: str, context: Optional[List[s
     if not yandexgpt_client or _breaker_yandex.is_open():
         return await translate_yandexgpt(text, target_lang, glossary, tone=tone)
     base = await translate_yandexgpt(text, target_lang, glossary, tone=tone)
-    if base == text or not _gigachat_available():
+    if base == text or not _polish_available():
         return base
     glossary_block = ""
     if glossary:
@@ -1505,14 +1549,17 @@ async def translate_hybrid(text: str, target_lang: str, context: Optional[List[s
     polish = f"Отредактируй перевод субтитра, сделай естественным.{TONES.get(tone, '')}{glossary_block}\nОригинал: {text}\nМашинный перевод: {base}"
     async with _giga_sem:
         try:
-            resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты редактор субтитров."}, {"role": "user", "content": polish}], temperature=0.3, max_tokens=2500, extra_body={"provider": {"sort": GIGACHAT_SORT}} if GIGACHAT_SORT else None), timeout=float(GIGACHAT_POLISH_TIMEOUT))
+            resp = await asyncio.wait_for(cloudru_client.chat.completions.create(model=GIGACHAT_MODEL, messages=[{"role": "system", "content": "Ты редактор субтитров."}, {"role": "user", "content": polish}], temperature=0.3, max_tokens=_giga_max_tokens(1), extra_body={"provider": {"sort": GIGACHAT_SORT}} if GIGACHAT_SORT else None), timeout=float(GIGACHAT_POLISH_TIMEOUT))
             out = (resp.choices[0].message.content or "").strip() or base
             _breaker_hybrid.record_success()
             await acache_set(text, "auto", target_lang, "hybrid", out, tone, glossary)
             return out
         except Exception as e:
-            _breaker_hybrid.record_failure()
-            log.warning("Hybrid fail: %s", e)
+            if _is_timeout_error(e):
+                _mark_polish_dead(f"hybrid timeout ({type(e).__name__})")
+            else:
+                _breaker_hybrid.record_failure()
+                log.warning("Hybrid fail: %s", e)
             return base
 
 
@@ -2227,7 +2274,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
             res = await translate_gigachat_batch(chunk_originals, target_lang, None, glossary, tone=task.tone)
         else:
             base = await translate_yandexgpt_batch(chunk_originals, target_lang, None, glossary, tone=task.tone)
-            if _gigachat_available():
+            if _polish_available():
                 res = await translate_gigachat_polish_batch(chunk_originals, base, target_lang, glossary, tone=task.tone)
             else:
                 res = base
