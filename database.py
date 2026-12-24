@@ -29,10 +29,12 @@ _db_dir = os.path.dirname(DB_PATH)
 if _db_dir and not os.path.exists(_db_dir):
     os.makedirs(_db_dir, exist_ok=True)
 
+
 def _warn(message: str) -> None:
     """Log a warning and mirror it to stderr (used by best-effort migrations)."""
     logger.warning(message)
     print(f"WARNING: {message}", file=sys.stderr)
+
 
 def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, timeout=10)
@@ -43,6 +45,7 @@ def _connect() -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout=10000")
     conn.execute("PRAGMA temp_store=MEMORY")
     return conn
+
 
 @contextmanager
 def get_db():
@@ -56,6 +59,7 @@ def get_db():
     finally:
         conn.close()
 
+
 def _table_columns(conn: sqlite3.Connection, table: str) -> List[str]:
     """Return the column names of ``table`` (empty list if it does not exist)."""
     try:
@@ -63,6 +67,7 @@ def _table_columns(conn: sqlite3.Connection, table: str) -> List[str]:
     except sqlite3.Error:
         return []
     return [row[1] for row in rows]
+
 
 def _migrate_add_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> bool:
     """Add ``column`` to ``table`` when it is missing. Returns True if added."""
@@ -76,6 +81,7 @@ def _migrate_add_column(conn: sqlite3.Connection, table: str, column: str, ddl: 
     except sqlite3.Error as exc:
         _warn(f"migration failed for {table}.{column}: {exc}")
         return False
+
 
 def _dedupe_emails_on(conn: sqlite3.Connection) -> int:
     """Null out duplicated e-mails on an open connection; return cleared count.
@@ -148,6 +154,7 @@ def _dedupe_emails_on(conn: sqlite3.Connection) -> int:
         _warn(f"dedupe_emails failed: {exc}")
         return 0
 
+
 def dedupe_emails() -> int:
     """De-duplicate ``users.email`` values and return the number of cleared rows."""
     try:
@@ -156,6 +163,7 @@ def dedupe_emails() -> int:
     except Exception as exc:
         _warn(f"dedupe_emails failed: {exc}")
         return 0
+
 
 def init_db() -> None:
     """Create the schema if needed and run all idempotent migrations."""
@@ -179,7 +187,8 @@ def init_db() -> None:
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 activated_at TEXT,
-                activated_session_id TEXT
+                activated_session_id TEXT,
+                confirmation_url TEXT
             );
             CREATE TABLE IF NOT EXISTS translation_cache (
                 text_hash TEXT PRIMARY KEY,
@@ -222,6 +231,7 @@ def init_db() -> None:
         _migrate_add_column(conn, "payments", "updated_at", "TEXT DEFAULT CURRENT_TIMESTAMP")
         _migrate_add_column(conn, "payments", "activated_at", "TEXT")
         _migrate_add_column(conn, "payments", "activated_session_id", "TEXT")
+        _migrate_add_column(conn, "payments", "confirmation_url", "TEXT")
 
         _migrate_add_column(conn, "translation_cache", "source_lang", "TEXT")
         _migrate_add_column(conn, "translation_cache", "target_lang", "TEXT")
@@ -241,10 +251,12 @@ def init_db() -> None:
         except Exception as exc:
             _warn(f"email index migration failed: {exc}")
 
+
 def _norm_code(code) -> str:
     if code is None:
         return ""
     return re.sub(r"[^A-Z0-9]", "", str(code).upper())
+
 
 def _gen_code(conn) -> str:
     for _ in range(1000):
@@ -256,6 +268,7 @@ def _gen_code(conn) -> str:
         if row is None:
             return code
     return "".join(random.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
+
 
 def create_access_code(session_id: str, email: str = "", days: int = 30) -> str:
     session_id = str(session_id or "")
@@ -275,6 +288,7 @@ def create_access_code(session_id: str, email: str = "", days: int = 30) -> str:
                      (code, session_id, email, days))
         return code
 
+
 def get_code_for_session(session_id: str) -> Optional[dict]:
     session_id = str(session_id or "")
     with get_db() as conn:
@@ -283,6 +297,7 @@ def get_code_for_session(session_id: str) -> Optional[dict]:
             "FROM access_codes WHERE session_id = ? AND used_at IS NULL "
             "ORDER BY created_at DESC LIMIT 1", (session_id,)).fetchone()
         return dict(row) if row is not None else None
+
 
 def find_access_code(code: str) -> Optional[dict]:
     normalized = _norm_code(code)
@@ -293,6 +308,7 @@ def find_access_code(code: str) -> Optional[dict]:
             "SELECT code, session_id, email, days, created_at, used_at, used_by "
             "FROM access_codes WHERE code = ?", (normalized,)).fetchone()
         return dict(row) if row is not None else None
+
 
 def mark_code_used(code: str, used_by: str = "") -> bool:
     normalized = _norm_code(code)
@@ -307,6 +323,7 @@ def mark_code_used(code: str, used_by: str = "") -> bool:
     except Exception as exc:
         _warn(f"mark_code_used failed: {exc}")
         return False
+
 
 def redeem_code_atomic(code: str, sid: str, days: int):
     """Погашение кода и продление подписки в одной транзакции. Возвращает until или None."""
@@ -336,6 +353,7 @@ def redeem_code_atomic(code: str, sid: str, days: int):
             "VALUES (?, ?, 0, ?, 0) ON CONFLICT(session_id) DO UPDATE SET unlimited_until = excluded.unlimited_until",
             (sid, until, now.date().isoformat()))
     return until
+
 
 def db_info() -> Dict[str, Any]:
     """Return a diagnostics dictionary describing the current database."""
