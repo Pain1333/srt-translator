@@ -1,5 +1,8 @@
 """Telegram-бот: файл субтитров -> перевод. Stdlib + httpx."""
-import asyncio, html, logging, os
+import asyncio
+import html
+import logging
+import os
 from typing import Optional
 
 import httpx
@@ -12,8 +15,8 @@ MAX_MB = max(1, int(os.getenv("TELEGRAM_MAX_FILE_MB", "20") or 20))
 SUPPORTED = (".srt", ".ass", ".ssa", ".vtt", ".sub", ".lrc")
 
 _http: Optional[httpx.AsyncClient] = None
-_lang: dict[int, str] = {}
-_locks: dict[int, asyncio.Lock] = {}
+_lang: dict = {}
+_locks: dict = {}
 
 
 def M():
@@ -35,20 +38,20 @@ def _cur(chat_id: int) -> str:
 
 
 def _esc(v) -> str:
-    return html.escape(v if isinstance(v, str) else str(v), quote=False)
+    return html.escape("" if v is None else str(v), quote=False)
 
 
 def _client() -> httpx.AsyncClient:
     global _http
     if _http is None or _http.is_closed:
-        _http = httpx.AsyncClient(timeout=httpx.Timeout(70.0, connect=15.0))
+        _http = httpx.AsyncClient(timeout=httpx.Timeout(115.0, connect=15.0))
     return _http
 
 
-async def _call(method: str, params: dict | None = None) -> dict:
+async def _call(method: str, params: Optional[dict] = None) -> dict:
     r = await _client().post(f"{API}/bot{TOKEN}/{method}", json=params or {})
     if r.status_code != 200:
-        log.warning("api %s: HTTP %s %s", method, r.status_code, r.text[:300])
+        log.warning("api %s: %s %s", method, r.status_code, r.text[:300])
         raise RuntimeError(f"Telegram API {method}: HTTP {r.status_code}")
     return r.json()
 
@@ -57,7 +60,7 @@ async def _multipart(method: str, fields: dict, files: dict) -> dict:
     data = {k: ("" if v is None else str(v)) for k, v in fields.items()}
     r = await _client().post(f"{API}/bot{TOKEN}/{method}", data=data, files=files)
     if r.status_code != 200:
-        log.warning("api %s: HTTP %s %s", method, r.status_code, r.text[:300])
+        log.warning("api %s: %s %s", method, r.status_code, r.text[:300])
         raise RuntimeError(f"Telegram API {method}: HTTP {r.status_code}")
     return r.json()
 
@@ -97,14 +100,13 @@ def btn(text: str, data: str) -> dict:
 def main_kb() -> dict:
     return kb([
         [btn("🌍 Язык", "screen:lang"), btn("📊 Статистика", "screen:stats")],
-        [btn("💳 Подписка", "screen:pay"), btn("❓ Помощь", "screen:help")],
+        [btn("🔑 Код доступа", "screen:code"), btn("❓ Помощь", "screen:help")],
     ])
 
 
 def lang_kb(chat_id: int) -> dict:
-    items = list(_langs().items())
     rows, row = [], []
-    for code, name in items:
+    for code, name in _langs().items():
         mark = "✅ " if code == _cur(chat_id) else ""
         row.append(btn(f"{mark}{code}", f"lang:{code}"))
         if len(row) == 3:
@@ -118,11 +120,15 @@ def lang_kb(chat_id: int) -> dict:
 
 def pay_kb() -> dict:
     url = str(getattr(M(), "BASE_URL", "") or "")
-    return kb([[{"text": "💳 Открыть сайт", "url": url}], [btn("⬅️ Назад", "screen:menu")]]) if url else kb([[btn("⬅️ Назад", "screen:menu")]])
+    if url:
+        return kb([[{"text": "💳 Открыть сайт", "url": url}], [btn("⬅️ Назад", "screen:menu")]])
+    return kb([[btn("⬅️ Назад", "screen:menu")]])
 
 
 async def trials_text(sid: str) -> str:
     m = M()
+    if not m:
+        return "—"
     try:
         if await m.ais_unlimited(sid):
             return "без лимита"
@@ -145,34 +151,125 @@ async def menu_text(chat_id: int) -> str:
     return MENU.format(MAX_MB, await trials_text(f"tg:{chat_id}"))
 
 
+CODE_REASONS = {
+    "not_found": "❌ Код не найден. Проверьте символы.",
+    "used": "❌ Код уже использован.",
+    "disabled": "❌ Коды доступа отключены.",
+    "no_session": "❌ Нет сессии.",
+    "db": "❌ Ошибка базы. Попробуйте позже.",
+}
+
+
+def clean_code(text: str) -> str:
+    parts = (text or "").split(maxsplit=1)
+    raw = parts[1] if len(parts) > 1 else ""
+    return "".join(ch for ch in raw.upper() if ch.isalnum())[:32]
+
+
+async def code_text(chat_id: int) -> str:
+    m = M()
+    sid = f"tg:{chat_id}"
+    base = str(getattr(m, "BASE_URL", "") or "")
+    if not m:
+        return "⚠️ Сервис недоступен. Попробуйте позже."
+    try:
+        if not await m.ais_unlimited(sid):
+            return (
+                "🔑 <b>Код доступа</b>\n\n"
+                "Код выдаётся после оплаты подписки на сайте.\n"
+                "299 ₽ / 30 дней: " + base + "/pay"
+            )
+        info = await asyncio.to_thread(m._ensure_code_sync, sid) or {}
+    except Exception as e:
+        log.exception("code_text: %s", e)
+        return "⚠️ Не удалось получить код. Попробуйте позже."
+    code = str(info.get("code") or "").strip()
+    if not code:
+        return "⚠️ Код пока не создан. Откройте " + base + "/my"
+    return (
+        "🔑 <b>Код доступа для бота</b>\n\n"
+        "<code>" + _esc(code) + "</code>\n\n"
+        "Введите его так: <code>/code " + _esc(code) + "</code>\n"
+        "Подписка привяжется к этому чату."
+    )
+
+
+async def handle_code(chat_id: int, text: str) -> None:
+    m = M()
+    code = clean_code(text)
+    if not m:
+        await send(chat_id, "⚠️ Сервис недоступен", main_kb())
+        return
+    if not code:
+        await send(chat_id, "Отправьте так: <code>/code ВАШКОД</code>", main_kb())
+        return
+    try:
+        res = await asyncio.to_thread(m.redeem_code_sync, code, f"tg:{chat_id}") or {}
+    except Exception as e:
+        log.exception("handle_code %s: %s", code[:3], e)
+        await send(chat_id, "⚠️ Не удалось проверить код. Попробуйте позже.", main_kb())
+        return
+    if res.get("ok"):
+        until = str(res.get("until") or "")[:10]
+        await send(chat_id, "✅ <b>Подписка активирована</b>\nДействует до: <b>" + _esc(until) + "</b>", main_kb())
+    else:
+        await send(chat_id, CODE_REASONS.get(str(res.get("reason") or ""), "❌ Не удалось применить код."), main_kb())
+
+
 async def screen(chat_id: int, mid: Optional[int], name: str) -> None:
     if name == "lang":
+        cur = _cur(chat_id)
         body = "<b>🌍 Язык перевода</b>\nТекущий: <b>{} — {}</b>\nВыберите язык кнопкой ниже."
-        await edit(chat_id, mid, body.format(_cur(chat_id), _esc(_langs().get(_cur(chat_id), _cur(chat_id)))), lang_kb(chat_id))
+        await edit(chat_id, mid, body.format(cur, _esc(_langs().get(cur, cur))), lang_kb(chat_id))
     elif name == "stats":
         sid = f"tg:{chat_id}"
-        body = ("📊 <b>Статистика</b>\n\nЯзык: <b>{}</b>\nПопыток осталось: <b>{}</b>\n"
-                "Лимит файла: <b>{} МБ</b>")
-        await edit(chat_id, mid, body.format(_cur(chat_id), await trials_text(sid), MAX_MB), main_kb())
+        body = (
+            "📊 <b>Статистика</b>\n\n"
+            "Язык: <b>{}</b>\n"
+            "Подписка: <b>{}</b>\n"
+            "Попыток осталось: <b>{}</b>\n"
+            "Лимит файла: <b>{} МБ</b>"
+        )
+        try:
+            sub = "активна" if await M().ais_unlimited(sid) else "нет"
+        except Exception:
+            sub = "—"
+        await edit(chat_id, mid, body.format(_cur(chat_id), sub, await trials_text(sid), MAX_MB), main_kb())
+    elif name == "code":
+        await edit(chat_id, mid, await code_text(chat_id), main_kb())
     elif name == "pay":
-        await edit(chat_id, mid, "💳 <b>Подписка</b>\n\n299 ₽ за 30 дней. Оформляется на сайте: попытки, файлы и бот привязаны к одной почте.\n", pay_kb())
+        body = "💳 <b>Подписка</b>\n\n299 ₽ за 30 дней.\nОформляется на сайте — после оплаты возьмите код на странице «Моя подписка» и введите его здесь."
+        await edit(chat_id, mid, body, pay_kb())
     elif name == "help":
-        await edit(chat_id, mid, (
-            "❓ <b>Помощь</b>\n\nОтправьте файл субтитров — получите перевод.\n"
-            "Команды: /start · /lang · /stats · /help\n\n"
-            "<code>.srt .ass .ssa .vtt .sub .lrc</code>, до {} МБ").format(MAX_MB), main_kb())
+        body = (
+            "❓ <b>Помощь</b>\n\n"
+            "Отправьте файл субтитров — получите перевод.\n\n"
+            "<b>Команды</b>\n"
+            "/start — меню\n"
+            "/lang — язык перевода\n"
+            "/stats — статистика\n"
+            "/code ВАШКОД — активировать подписку\n"
+            "/help — помощь\n\n"
+            "Форматы: <code>.srt .ass .ssa .vtt .sub .lrc</code>, до {} МБ"
+        )
+        await edit(chat_id, mid, body.format(MAX_MB), main_kb())
     else:
         await edit(chat_id, mid, await menu_text(chat_id), main_kb())
 
 
 async def handle_command(chat_id: int, text: str) -> None:
-    cmd = (text or "").strip().split()[0].lower().lstrip("/")
+    parts = (text or "").strip().split(maxsplit=1)
+    cmd = parts[0].lower().lstrip("/").split("@")[0] if parts else ""
     if cmd in ("start", "menu"):
         await send(chat_id, await menu_text(chat_id), main_kb())
     elif cmd == "lang":
         await screen(chat_id, None, "lang")
     elif cmd == "stats":
         await screen(chat_id, None, "stats")
+    elif cmd == "code":
+        await handle_code(chat_id, text)
+    elif cmd == "pay":
+        await screen(chat_id, None, "pay")
     else:
         await screen(chat_id, None, "help")
 
@@ -182,15 +279,14 @@ async def handle_callback(cq: dict) -> None:
     msg = cq.get("message") or {}
     chat_id = (msg.get("chat") or {}).get("id")
     mid = msg.get("message_id")
-    if not isinstance(chat_id, int):
-        return
-    if data.startswith("lang:") and len(data) > 5:
-        code = data[5:]
-        if code in _langs():
-            _lang[chat_id] = code
-        await edit(chat_id, mid, await menu_text(chat_id), main_kb())
-    elif data.startswith("screen:"):
-        await screen(chat_id, mid, data[7:])
+    if isinstance(chat_id, int):
+        if data.startswith("lang:") and len(data) > 5:
+            code = data[5:]
+            if code in _langs():
+                _lang[chat_id] = code
+            await edit(chat_id, mid, await menu_text(chat_id), main_kb())
+        elif data.startswith("screen:"):
+            await screen(chat_id, mid, data[7:])
     try:
         await _call("answerCallbackQuery", {"callback_query_id": cq.get("id", "")})
     except Exception:
@@ -212,12 +308,14 @@ async def handle_document(chat_id: int, doc: dict) -> None:
     name = doc.get("file_name") or "file.srt"
     ext = "." + name.rsplit(".", 1)[-1].lower() if "." in name else ""
     if ext not in SUPPORTED:
-        await send(chat_id, "⚠️ Формат <b>{}</b> не поддерживается. Нужен: <code>.srt .ass .ssa .vtt .sub .lrc</code>".format(_esc(ext or name)), main_kb())
+        await send(chat_id, "⚠️ Формат <b>" + _esc(ext or name) + "</b> не поддерживается. Нужен: <code>.srt .ass .ssa .vtt .sub .lrc</code>", main_kb())
         return
     if int(doc.get("file_size") or 0) > MAX_MB * 1024 * 1024:
         await send(chat_id, f"⚠️ Файл больше {MAX_MB} МБ", main_kb())
         return
-    m, sid, lang = M(), f"tg:{chat_id}", _cur(chat_id)
+    m = M()
+    sid = f"tg:{chat_id}"
+    lang = _cur(chat_id)
     if not m:
         await send(chat_id, "⚠️ Сервис недоступен", main_kb())
         return
@@ -225,7 +323,7 @@ async def handle_document(chat_id: int, doc: dict) -> None:
     if not await m.ais_unlimited(sid):
         consumed = bool(await m.atry_consume_trial(sid))
         if not consumed:
-            await send(chat_id, "⛔️ Бесплатные попытки исчерпаны.\nПодписка: 299 ₽ / 30 дней на сайте.", pay_kb())
+            await send(chat_id, "⛔️ Бесплатные попытки исчерпаны.\nПодписка: 299 ₽ / 30 дней.\nКод доступа — в меню «🔑 Код доступа».", pay_kb())
             return
     _locks.setdefault(chat_id, asyncio.Lock())
     async with _locks[chat_id]:
@@ -238,22 +336,23 @@ async def handle_document(chat_id: int, doc: dict) -> None:
             fb = sum(1 for r in rows if r.get("fallback"))
             if rows and fb >= 0.9 * len(rows):
                 if consumed:
-                    await asyncio.to_thread(m._refund_trial_both, sid, "")
-                await send(chat_id, "⚠️ Движок не перевёл файл — <b>попытка не списана</b>. Попробуйте ещё раз позже.", main_kb())
+                    await asyncio.to_thread(m._refund_trial_both, sid, "", "")
+                await send(chat_id, "⚠️ Движок не перевёл файл — <b>попытка не списана</b>. Попробуйте позже.", main_kb())
                 return
             base = name.rsplit(".", 1)[0]
             fname = f"{base}_{lang}{out_ext}"
             data = out_text.encode("utf-8")
             await _multipart("sendDocument", {
-                "chat_id": chat_id, "caption": f"✅ Готово: <b>{len(rows)}</b> строк, язык <b>{lang}</b>",
+                "chat_id": chat_id,
+                "caption": f"✅ Готово: <b>{len(rows)}</b> строк, язык <b>{lang}</b>",
                 "parse_mode": "HTML",
             }, {"document": (fname, data, "application/octet-stream")})
             await send(chat_id, f"Осталось попыток: <b>{await trials_text(sid)}</b>", main_kb())
         except Exception as e:
             log.exception("document %s: %s", chat_id, e)
             if consumed:
-                await asyncio.to_thread(m._refund_trial_both, sid, "")
-            await send(chat_id, f"⚠️ Ошибка: <code>{_esc(e)[:300]}</code>\nПопытка не списана.", main_kb())
+                await asyncio.to_thread(m._refund_trial_both, sid, "", "")
+            await send(chat_id, "⚠️ Ошибка: <code>" + _esc(str(e)[:300]) + "</code>\nПопытка не списана.", main_kb())
 
 
 async def handle_update(u: dict) -> None:
@@ -261,11 +360,12 @@ async def handle_update(u: dict) -> None:
     chat_id = (msg.get("chat") or {}).get("id")
     if not isinstance(chat_id, int):
         return
+    text = (msg.get("text") or "").strip()
     if msg.get("document"):
         await handle_document(chat_id, msg["document"])
-    elif (msg.get("text") or "").strip().startswith("/"):
-        await handle_command(chat_id, msg["text"])
-    elif msg.get("text"):
+    elif text.startswith("/"):
+        await handle_command(chat_id, text)
+    elif text:
         await send(chat_id, await menu_text(chat_id), main_kb())
 
 
@@ -275,8 +375,10 @@ async def set_my_commands() -> None:
             {"command": "start", "description": "🏠 Главное меню"},
             {"command": "lang", "description": "🌍 Язык перевода"},
             {"command": "stats", "description": "📊 Статистика"},
+            {"command": "code", "description": "🔑 Код доступа"},
             {"command": "help", "description": "❓ Помощь"},
         ]})
+        log.info("setMyCommands: 5 команд")
     except Exception as e:
         log.warning("setMyCommands: %s", e)
 
@@ -291,8 +393,11 @@ async def bot_loop() -> None:
     try:
         while True:
             try:
-                res = await _call("getUpdates", {"offset": offset, "timeout": 25,
-                                                "allowed_updates": ["message", "callback_query"]})
+                res = await _call("getUpdates", {
+                    "offset": offset,
+                    "timeout": 25,
+                    "allowed_updates": ["message", "callback_query"],
+                })
                 errors = 0
                 for u in res.get("result") or []:
                     offset = max(offset, int(u.get("update_id") or 0) + 1)
