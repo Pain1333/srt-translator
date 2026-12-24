@@ -3196,27 +3196,50 @@ async def index(request: Request, response: Response, sid: Optional[str] = Cooki
             except Exception as e:
                 log.warning("index inject: %s", e)
     try:
+        price = str(PRICE_RUB).split(".")[0]
         nav = (
-            '<div id="payNav" style="max-width:760px;margin:18px auto 0;padding:12px 16px;'
-            'border:1px solid #e3e8ef;background:#fff;border-radius:14px;text-align:center;'
-            'font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:14px;color:#1b2430">'
+            '<div id="payNav" style="max-width:760px;margin:18px auto 0;padding:18px 20px;'
+            'border:1px solid #e3e8ef;background:#fff;border-radius:16px;text-align:center;'
+            'font-family:-apple-system,BlinkMacSystemFont,sans-serif;color:#1b2430;'
+            'box-shadow:0 6px 20px rgba(37,99,235,.07)">'
         )
         if unlimited:
-            nav += ('&#10003; <b>Подписка активна</b> &middot; '
-                    '<a href="/my" style="color:#2563eb;text-decoration:none">Моя подписка и код для бота</a>')
+            nav += (
+                '<div style="font-size:15px;color:#059669;font-weight:800;margin-bottom:12px">'
+                '&#10003; Подписка активна</div>'
+                '<a href="/my" style="display:inline-block;padding:12px 24px;border-radius:11px;'
+                'background:#2563eb;color:#fff;font-weight:700;text-decoration:none;font-size:15px">'
+                'Код для бота и моя подписка</a>'
+            )
         elif PAYMENTS_ENABLED:
-            nav += ('<a href="/pay" style="color:#2563eb;text-decoration:none;font-weight:700">'
-                    'Оплатить подписку — ' + str(PRICE_RUB).split('.')[0] + ' &#8381;</a> &middot; '
-                    '<a href="/my" style="color:#2563eb;text-decoration:none">Моя подписка</a>')
+            nav += (
+                '<div style="font-size:16px;font-weight:800;margin-bottom:6px">Безлимит на '
+                + str(UNLIMITED_DAYS) + ' дней &mdash; ' + price + ' &#8381;</div>'
+                '<div style="font-size:13px;color:#6b7785;margin-bottom:14px">'
+                'Без счётчика попыток &middot; 6 форматов &middot; 3 движка &middot; бот в Telegram</div>'
+                '<a href="/pay" style="display:inline-block;padding:13px 28px;border-radius:11px;'
+                'background:#2563eb;color:#fff;font-weight:800;text-decoration:none;font-size:16px;'
+                'box-shadow:0 4px 14px rgba(37,99,235,.28)">Оплатить ' + price + ' &#8381;</a>'
+            )
         else:
-            nav += '<a href="/my" style="color:#2563eb;text-decoration:none">Моя подписка</a>'
-        nav += ('<div style="margin-top:8px;font-size:13px;color:#4b5563">'
-                '<a href="/about" style="color:#2563eb;text-decoration:none">'
-                'Подписка: что входит, движки и бот</a>'
-                + (' &middot; <a href="' + BOT_URL + '" style="color:#2563eb;text-decoration:none">@'
-                   + xml_escape(BOT_USERNAME) + '</a>' if BOT_URL else '')
-                + '</div>')
-        nav += '</div>'
+            nav += (
+                '<a href="/my" style="display:inline-block;padding:11px 22px;border-radius:11px;'
+                'background:#2563eb;color:#fff;font-weight:700;text-decoration:none;font-size:15px">'
+                'Моя подписка</a>'
+            )
+        nav += (
+            '<div style="margin-top:14px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap">'
+            '<a href="/about" style="display:inline-block;padding:9px 18px;border-radius:10px;'
+            'border:1px solid #e3e8ef;background:#f8fafc;color:#1b2430;font-weight:600;'
+            'text-decoration:none;font-size:13px">Что входит в подписку</a>'
+        )
+        if BOT_URL:
+            nav += (
+                '<a href="' + BOT_URL + '" style="display:inline-block;padding:9px 18px;border-radius:10px;'
+                'border:1px solid #e3e8ef;background:#f8fafc;color:#1b2430;font-weight:600;'
+                'text-decoration:none;font-size:13px">@' + xml_escape(BOT_USERNAME) + ' в Telegram</a>'
+            )
+        nav += '</div></div>'
         html_text = resp.body.decode("utf-8", "ignore")
         if "</body>" in html_text and "payNav" not in html_text:
             html_text = html_text.replace("</body>", nav + "</body>", 1)
@@ -3314,6 +3337,12 @@ def _about_html() -> str:
         '.when{color:#1d4ed8;font-size:13px;margin-top:6px}'
         '.engs{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin-top:12px}'
         '.engs .eng{margin-top:0}'
+        '.hero{background:linear-gradient(135deg,#eff6ff,#f5f3ff);border:1px solid #c7d2fe;border-radius:18px;padding:22px;text-align:center;margin-top:16px}'
+        '.hero .price{font-size:30px;font-weight:900;letter-spacing:-.02em;color:#1b2430}'
+        '.hero .price span{font-size:15px;font-weight:600;color:#6b7785}'
+        '.hero .hero-lede{font-size:14px;color:#4b5563;margin:8px 0 16px}'
+        '.cta{display:inline-block;padding:12px 26px;border-radius:12px;background:#2563eb;color:#fff;font-weight:800;text-decoration:none;font-size:15px;box-shadow:0 4px 14px rgba(37,99,235,.28);margin:0 4px}'
+        '.cta-2{background:#fff;color:#1b2430;border:1px solid #c7d2fe;font-weight:700;box-shadow:none}'
     )
 
     return (
@@ -3323,6 +3352,9 @@ def _about_html() -> str:
         '<style>' + css + '</style></head><body><div class="wrap">'
         '<header><h1>Переводчик субтитров</h1>'
         '<p>Что умеет сервис и за что вы платите ' + price + ' ₽</p></header>'
+        '<div class="hero"><div class="price">' + price + ' &#8381; <span>/ ' + str(UNLIMITED_DAYS) + ' дней</span></div>'
+        '<p class="hero-lede">Безлимит: без счётчика переводов, все форматы, три движка, бот в Telegram.</p>'
+        '<a class="cta" href="/pay">Оплатить ' + price + ' &#8381;</a> <a class="cta cta-2" href="/my">Моя подписка</a></div>'
 
         '<div class="card"><h2>📦 Что можно перевести</h2><ul>'
         '<li><b>Файлы субтитров:</b> <code>.srt</code> <code>.ass</code> <code>.ssa</code> '
