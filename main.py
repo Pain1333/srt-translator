@@ -384,6 +384,8 @@ VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".webm"}
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
 VIDEO_AUDIO_EXTS = VIDEO_EXTS | AUDIO_EXTS
 ENGINES = {"yandexgpt": "YandexGPT", "gigachat": "GigaChat", "hybrid": "Гибрид"}
+BOT_USERNAME = _clean_env("TELEGRAM_BOT_USERNAME", "Yessnapbot").strip().lstrip("@")
+BOT_URL = f"https://t.me/{BOT_USERNAME}" if BOT_USERNAME else ""
 TONES = {
     "neutral": "",
     "formal": " Обращайся к зрителю на «вы», вежливый литературный стиль.",
@@ -3124,6 +3126,7 @@ async def sitemap_xml():
     parts = ['<?xml version="1.0" encoding="UTF-8"?>', '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">', f'<url><loc>{xml_escape(BASE_URL)}/</loc><lastmod>{today}</lastmod><priority>1.0</priority></url>']
     for p in SEO_PAGES.values():
         parts.append(f'<url><loc>{xml_escape(BASE_URL + p["path"])}</loc><lastmod>{today}</lastmod><priority>0.8</priority></url>')
+    parts.append(f'<url><loc>{xml_escape(BASE_URL)}/about</loc><lastmod>{today}</lastmod><priority>0.5</priority></url>')
     parts.append('</urlset>')
     return Response(content="\n".join(parts), media_type="application/xml")
 
@@ -3207,6 +3210,12 @@ async def index(request: Request, response: Response, sid: Optional[str] = Cooki
                     '<a href="/my" style="color:#2563eb;text-decoration:none">Моя подписка</a>')
         else:
             nav += '<a href="/my" style="color:#2563eb;text-decoration:none">Моя подписка</a>'
+        nav += ('<div style="margin-top:8px;font-size:13px;color:#4b5563">'
+                '<a href="/about" style="color:#2563eb;text-decoration:none">'
+                'Подписка: что входит, движки и бот</a>'
+                + (' &middot; <a href="' + BOT_URL + '" style="color:#2563eb;text-decoration:none">@'
+                   + xml_escape(BOT_USERNAME) + '</a>' if BOT_URL else '')
+                + '</div>')
         nav += '</div>'
         html_text = resp.body.decode("utf-8", "ignore")
         if "</body>" in html_text and "payNav" not in html_text:
@@ -3233,7 +3242,7 @@ async def my_page(request: Request, sid: Optional[str] = Cookie(None)):
         info = await asyncio.to_thread(_ensure_code_sync, sid) or {}
         code = str(info.get("code") or "")
         code_reason = str(info.get("reason") or "")
-    bot = _clean_env("TELEGRAM_BOT_USERNAME", "").lstrip("@")
+    bot = BOT_USERNAME
     bot_row = f'<p>Бот: <a href="https://t.me/{bot}" style="color:#2563eb">@{bot}</a></p>' if bot else ""
     if unlimited:
         status = f'<h2 style="color:#059669;margin:0 0 8px">✓ Подписка активна</h2><p style="margin:0 0 16px;color:#64748b">Действует до {until or "—"}</p>'
@@ -3271,6 +3280,149 @@ async def my_page(request: Request, sid: Optional[str] = Cookie(None)):
     return resp
 
 
+def _about_html() -> str:
+    price = str(PRICE_RUB).split(".")[0]
+    bot = "" if not BOT_URL else (
+        '<p><b>Telegram-бот:</b> <a href="' + BOT_URL + '" style="color:#2563eb">@' + xml_escape(BOT_USERNAME) + '</a> — '
+        'пришлите файл субтитров в чат и получите готовый перевод.</p>')
+    css = (
+        ':root{--bg:#f5f7fb;--card:#fff;--text:#1b2430;--muted:#6b7785;--accent:#2563eb;--border:#e3e8ef}'
+        '*{box-sizing:border-box;margin:0;padding:0}'
+        'body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:var(--bg);color:var(--text);line-height:1.6;padding:16px}'
+        '.wrap{max-width:760px;margin:0 auto}'
+        'header{padding:24px 0;text-align:center}'
+        'header h1{font-size:24px;margin-bottom:8px}header p{color:var(--muted);font-size:15px}'
+        '.card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:20px;margin-top:16px}'
+        '.card h2{font-size:17px;margin-bottom:12px}'
+        '.card ul{list-style:none;padding:0;margin:0}'
+        '.card li{font-size:14px;margin-bottom:8px;padding-left:14px;position:relative}'
+        '.card li::before{content:"•";position:absolute;left:0;color:var(--accent)}'
+        '.eng{border:1px solid var(--border);border-radius:12px;padding:14px;margin-top:10px}'
+        '.eng h3{font-size:15px;margin-bottom:6px}'
+        '.eng p{font-size:13px;margin-bottom:6px}'
+        '.plus{color:#065f46}.minus{color:#b45309}'
+        '.lede{font-size:14px;color:var(--muted);margin-bottom:8px}'
+        '.links{text-align:center;padding:20px 0;font-size:14px;color:var(--muted)}'
+        '.links a{color:var(--accent);text-decoration:none}'
+        'ol{list-style:none;padding:0;margin:0}ol li{font-size:14px;margin-bottom:8px}'
+        'code{background:#eef2ff;padding:2px 6px;border-radius:6px;font-size:13px}'
+        '.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin-top:12px}'
+        '.diff{background:#fff;border:1px solid var(--border);border-radius:14px;padding:14px}'
+        '.diff .ico{font-size:20px;line-height:1;margin-bottom:6px}'
+        '.diff h3{font-size:14px;margin:0 0 4px;color:var(--text)}'
+        '.diff p{font-size:13px;color:#4b5563;margin:0}'
+        '.when{color:#1d4ed8;font-size:13px;margin-top:6px}'
+        '.engs{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin-top:12px}'
+        '.engs .eng{margin-top:0}'
+    )
+
+    return (
+        '<!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1.0">'
+        '<title>Что входит в подписку — Переводчик субтитров</title>'
+        '<style>' + css + '</style></head><body><div class="wrap">'
+        '<header><h1>Переводчик субтитров</h1>'
+        '<p>Что умеет сервис и за что вы платите ' + price + ' ₽</p></header>'
+
+        '<div class="card"><h2>📦 Что можно перевести</h2><ul>'
+        '<li><b>Файлы субтитров:</b> <code>.srt</code> <code>.ass</code> <code>.ssa</code> '
+        '<code>.vtt</code> <code>.sub</code> <code>.lrc</code> — до 5 файлов за раз, до 5 МБ каждый (20 МБ суммарно).</li>'
+        '<li><b>Видео и аудио:</b> mp4, mov, mkv, avi, webm, mp3, wav, m4a, aac, ogg, flac — распознаём речь и переводим. '
+        'Можно файлом или ссылкой.</li>'
+        '<li><b>12 языков:</b> русский, английский, немецкий, французский, испанский, итальянский, '
+        'китайский, японский, корейский, турецкий, украинский, польский.</li>'
+        '<li><b>Telegram-бот:</b> файл в чат — перевод обратно. Без установки и без захода на сайт.</li>'
+        '</ul></div>'
+
+        '<div class="card"><h2>💳 За что ' + price + ' ₽ — ' + str(UNLIMITED_DAYS) + ' дней</h2>'
+        '<p class="lede">Одна оплата даёт ' + str(UNLIMITED_DAYS) + ' дней без счётчика попыток. '
+        'Продление — новой оплатой: остаток дней суммируется, а не сгорает.</p><ul>'
+        '<li>Без ограничения по числу переводов — в отличие от 3 бесплатных попыток.</li>'
+        '<li>Все шесть форматов; <b>тайм-коды и стили ASS/SSA сохраняются</b> — теги не переводится.</li>'
+        '<li>Три движка (YandexGPT, GigaChat, Гибрид) и четыре тона перевода.</li>'
+        '<li>Глоссарий до 10 терминов: имена и термины переводятся одинаково во всех сериях.</li>'
+        '<li>Двуязычные субтитры: оригинал и перевод в каждой реплике.</li>'
+        '<li>Ретайминг CPS и перенос длинных строк — текст не вылезает из кадра.</li>'
+        '<li>Предпросмотр с правкой, подсветкой проблем и диффом «было → стало»; QC-отчёт.</li>'
+        '<li>Видео и аудио → субтитры: распознавание речи и перевод.</li>'
+        '<li>Тот же лимит в Telegram-боте.</li>'
+        '<li>Кэш переводов 60 дней и автоопределение кодировки (UTF-8, UTF-16, cp1251).</li>'
+        '</ul></div>'
+
+        '<div class="card"><h2>✨ Чем отличается от других переводчиков</h2>'
+        '<p class="lede">Каждый пункт — про то, что обычно ломается при переводе субтитров.</p>'
+        '<div class="grid">'
+        '<div class="diff"><div class="ico">🎨</div><h3>Не ломает стили ASS/SSA</h3>'
+        '<p>ASS — это не просто текст: теги <code>{\\i1}</code>, цвета, позиции. Они защищаются при переводе и проверяются после — сервис честно скажет, если тег потерялся.</p></div>'
+        '<div class="diff"><div class="ico">⏱️</div><h3>Держит тайминги</h3>'
+        '<p>Если перевод длиннее оригинала, реплика удлиняется — но не залезает на следующую. Строки длиннее 42 символов (норма Netflix) подсвечиваются и переносятся.</p></div>'
+        '<div class="diff"><div class="ico">👀</div><h3>Видно, что сделано</h3>'
+        '<p>Предпросмотр по строкам, дифф «было → стало» с подсветкой изменённых слов, оценка качества и QC-отчёт. Не «скачайте и проверьте сами».</p></div>'
+        '<div class="diff"><div class="ico">📖</div><h3>Глоссарий</h3>'
+        '<p>Имена и термины задаются один раз — <code>Stark → Старк</code>, <code>Winterfell → Винтерфелл</code> — и соблюдаются во всём файле.</p></div>'
+        '<div class="diff"><div class="ico">🗣️</div><h3>Имена говорящих не теряются</h3>'
+        '<p><code>JOHN:</code> в SRT, <code>&lt;v Speaker&gt;</code> в VTT, имя в ASS — сохраняются, а не срезаются при переводе.</p></div>'
+        '<div class="diff"><div class="ico">🔤</div><h3>Старые кодировки открываются</h3>'
+        '<p>cp1251, UTF-16, UTF-8 с BOM определяются автоматически и конвертируются. Файл из 2008 года не упадёт с «ошибка кодировки».</p></div>'
+        '<div class="diff"><div class="ico">🎬</div><h3>Видео и аудио → субтитры</h3>'
+        '<p>Не только файлы: загрузите MP4 или вставьте ссылку — получите SRT с переводом.</p></div>'
+        '<div class="diff"><div class="ico">🤖</div><h3>Telegram-бот</h3>'
+        '<p>Тот же движок в чате: пришлите файл — вернётся перевод. Подписка одна на сайт и бота.</p></div>'
+        '<div class="diff"><div class="ico">🛡️</div><h3>Не сжигает попытку за сбой</h3>'
+        '<p>Если движок не перевёл — таймаут, лимит, ошибка — бесплатная попытка возвращается. Списывается только за реальный результат.</p></div>'
+        '<div class="diff"><div class="ico">⏳</div><h3>Кэш на 60 дней</h3>'
+        '<p>Второй прогон того же текста идёт мгновенно: повторы, правки, перезаливка.</p></div>'
+        '</div></div>'
+
+        '<div class="card"><h2>🧠 Движки перевода — чем отличаются</h2>'
+        '<p class="lede">Все три переводят субтитры с сохранением тайм-кодов. Разница — в скорости и в том, '
+        'как текст звучит.</p>'
+        '<div class="engs">'
+        '<div class="eng"><h3>🎯 YandexGPT</h3>'
+        '<p class="plus">+ Самый быстрый и предсказуемый: редко падает на таймауте.</p>'
+        '<p class="plus">+ Хорошая русская норма, пунктуация и оформление реплик; дешевле по токенам.</p>'
+        '<p class="minus">− Иногда буквалит: калька с английского, суховатый стиль.</p>'
+        '<p class="when">Когда выбирать: большие файлы, когда нужна скорость — 5000 строк без ожидания.</p></div>'
+        '<div class="eng"><h3>🧠 GigaChat</h3>'
+        '<p class="plus">+ Лучше держит связность диалога между репликами и «кто кому говорит».</p>'
+        '<p class="plus">+ Живее разговорная речь, естественнее шутки и сленг; хорошо для длинных серий.</p>'
+        '<p class="minus">− Медленнее и менее стабилен: тяжёлые модели могут не ответить за таймаут.</p>'
+        '<p class="when">Когда выбирать: диалоговые сериалы и разговорная речь — там важна интонация.</p></div>'
+        '<div class="eng"><h3>⚡ Гибрид</h3>'
+        '<p class="plus">+ YandexGPT переводит, GigaChat редактирует: формулировки естественнее, меньше кальки с английского.</p>'
+        '<p class="plus">+ Лучший результат на именах, иронии и сленге — сохраняет деление на реплики и стиль сериала.</p>'
+        '<p class="minus">− Два прохода, поэтому дольше, чем один движок.</p>'
+        '<p class="when">Когда выбирать: финальный релиз, где важнее качество. Файлы до ~500 строк — разница во времени не критична.</p>'
+        '<p class="when">Что учесть: если GigaChat не отвечает, редактура пропускается и вы получаете базовый перевод YandexGPT — он уже пригоден, просто без «причёсывания».</p></div>'
+        '</div>'
+        '</div>'
+
+        '<div class="card"><h2>🎭 Тон перевода</h2><ul>'
+        '<li><b>Нейтральный</b> — по умолчанию, ровный стиль.</li>'
+        '<li><b>Формальный</b> — обращение на «вы», литературная норма.</li>'
+        '<li><b>Разговорный</b> — на «ты», живее и короче.</li>'
+        '<li><b>Художественный</b> — плавный литературный перевод без кальки.</li>'
+        '<li><b>Для детей</b> — простые слова и короткие фразы.</li>'
+        '</ul></div>'
+
+        '<div class="card"><h2>🤖 Telegram-бот</h2>' + bot +
+        '<ol><li>Отправьте боту файл <code>.srt</code>, <code>.ass</code>, <code>.vtt</code>, '
+        '<code>.sub</code> или <code>.lrc</code> (до 20 МБ) — он вернёт готовый перевод.</li>'
+        '<li><code>/lang</code> — язык перевода, <code>/stats</code> — попытки и подписка.</li>'
+        '<li>Подписка одна на сайт и бота: после оплаты возьмите код на странице '
+        '<a href="/my" style="color:#2563eb">Моя подписка</a> и введите в боте '
+        '<code>/code ВАШКОД</code>.</li></ol></div>'
+
+        '<div class="links"><a href="/">На главную</a> &middot; '
+        '<a href="/my">Моя подписка</a> &middot; <a href="/pay">Оплата</a> &middot; '
+        '<a href="/info">Информация</a></div>'
+        '</div></body></html>'
+    )
+
+
+@app.get("/about", response_class=HTMLResponse, include_in_schema=False)
+async def about_page():
+    return HTMLResponse(_about_html())
 @app.get("/info", response_class=HTMLResponse)
 async def info_page(request: Request):
     return templates.TemplateResponse("info.html", {"request": request, "contact_email": CONTACT_EMAIL, "inn": INN})
