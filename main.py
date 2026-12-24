@@ -2993,34 +2993,6 @@ async def index(request: Request, response: Response, sid: Optional[str] = Cooki
     unlimited = await ais_unlimited(sid)
     resp = templates.TemplateResponse("index.html", {"request": request, "languages": LANGUAGES, "engines": ENGINES, "unlimited": unlimited, "free_trials_used": user["free_trials_used"], "free_trials_total": FREE_TRIALS, "trials_left": max(0, FREE_TRIALS - user["free_trials_used"]), "canonical_url": f"{BASE_URL}/", "max_files": MAX_FILES_PER_REQUEST, "payments_enabled": PAYMENTS_ENABLED, "yandexgpt_available": bool(yandexgpt_client), "gigachat_available": _gigachat_available()})
     _apply_sid_cookie(resp, sid)
-    if unlimited and ACCESS_CODE_ENABLED:
-        try:
-            info = await asyncio.to_thread(_ensure_code_sync, sid)
-            code = str((info or {}).get("code") or "").strip()
-        except Exception as e:
-            log.warning("index access code: %s", e)
-            code = ""
-        if code:
-            block = (
-                '<div id="tgCodeBar" style="max-width:760px;margin:18px auto 0;padding:14px 16px;'
-                'border:1px solid #c7d2fe;background:#eef2ff;border-radius:14px;text-align:center;'
-                'font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:15px;color:#1b2430">'
-                '&#128273; <b>Код доступа для бота:</b> '
-                '<span style="letter-spacing:.08em;font-size:18px;font-weight:700">' + code + '</span>'
-                '<div style="font-size:13px;color:#4b5563;margin-top:6px">'
-                'В Telegram отправьте: <code style="background:#fff;padding:2px 6px;border-radius:6px">/code ' + code + '</code>'
-                ' &middot; <a href="/my" style="color:#2563eb;text-decoration:none">Моя подписка</a>'
-                ' &middot; <a href="/pay" style="color:#2563eb;text-decoration:none">Оплата</a>'
-                '</div></div>'
-            )
-            try:
-                html_text = resp.body.decode("utf-8", "ignore")
-                if "</body>" in html_text and "tgCodeBar" not in html_text:
-                    html_text = html_text.replace("</body>", block + "</body>", 1)
-                    resp.body = html_text.encode("utf-8")
-                    resp.headers["content-length"] = str(len(resp.body))
-            except Exception as e:
-                log.warning("index inject: %s", e)
     return resp
 
 
