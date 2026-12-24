@@ -279,6 +279,9 @@ FREE_TRIALS = 3
 UNLIMITED_DAYS = 30
 ACCESS_CODE_ENABLED = _ACCESS_CODE_DB_OK and _REDEEM_ATOMIC_OK and _clean_env("ACCESS_CODE_ENABLED", "1") == "1"
 ACCESS_CODE_DAYS = max(1, int(_clean_env("ACCESS_CODE_DAYS", str(UNLIMITED_DAYS))))
+ACCESS_CODE_PER_PAYMENT = _clean_env("ACCESS_CODE_PER_PAYMENT", "1") == "1"
+ACCESS_CODE_DAYS_MODE = (_clean_env("ACCESS_CODE_DAYS_MODE", "remaining") or "remaining").strip().lower()
+ACCESS_CODE_GRACE_LIMIT = max(0, int(_clean_env("ACCESS_CODE_GRACE_LIMIT", "1")))
 PRICE_RUB = "299.00"
 MAX_FILES_PER_REQUEST = 5
 MAX_FILE_SIZE = 5 * 1024 * 1024
@@ -826,24 +829,97 @@ def _mask_email(e: str) -> str:
     return (a[:1] + "***@" + b) if a else ("***@" + b)
 
 
+def _remaining_days_sync(session_id: str) -> int:
+    """Сколько дней подписки осталось у сессии (округление вверх, 0 если нет)."""
+    try:
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT unlimited_until FROM users WHERE session_id = ?", (session_id,)
+            ).fetchone()
+        if not row or not row["unlimited_until"]:
+            return 0
+        try:
+            left = (datetime.fromisoformat(row["unlimited_until"]) - datetime.now()).total_seconds()
+        except ValueError:
+            return 0
+        if left <= 0:
+            return 0
+        days = int(left // 86400)
+        if left % 86400 > 0:
+            days += 1
+        return max(1, days)
+    except Exception as e:
+        log.warning("remaining days %s: %s", session_id, e)
+        return 0
+
+
+def _code_budget_sync(session_id: str) -> tuple:
+    """(оплачено, кодов выдано, льготных кодов) для сессии. (-1,-1,-1) при ошибке БД.
+
+    «Льготные» — коды, созданные до первой успешной оплаты (например, при ручной
+    активации через /diag/activate). Они не должны занимать слот оплаченного кода.
+    """
+    paid = created = grace = 0
+    try:
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*), MIN(COALESCE(activated_at, updated_at, created_at)) FROM payments "
+                "WHERE session_id = ? AND (status = 'succeeded' OR activated_at IS NOT NULL)",
+                (session_id,),
+            ).fetchone()
+            paid = int(row[0]) if row else 0
+            first_paid = (row[1] if row else None) or ""
+            row = conn.execute(
+                "SELECT COUNT(*), MIN(created_at) FROM access_codes WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            created = int(row[0]) if row else 0
+            first_code = (row[1] if row else None) or ""
+            if paid > 0 and first_code and first_paid and str(first_code) <= str(first_paid):
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM access_codes WHERE session_id = ? AND created_at <= ?",
+                    (session_id, first_paid),
+                ).fetchone()
+                grace = int(row[0]) if row else 0
+    except Exception as e:
+        log.warning("code budget %s: %s", session_id, e)
+        return (-1, -1, -1)
+    return (paid, created, grace)
+
+
 def _ensure_code_sync(session_id: str) -> dict:
     try:
         info = get_code_for_session(session_id)
         if info and info.get("code"):
             return {"code": info.get("code"), "days": int(info.get("days") or ACCESS_CODE_DAYS), "used": bool(info.get("used_at"))}
+
+        days = ACCESS_CODE_DAYS
+        if ACCESS_CODE_DAYS_MODE != "fixed":
+            left = _remaining_days_sync(session_id)
+            if left > 0:
+                days = left
+
+        if ACCESS_CODE_PER_PAYMENT:
+            paid, created, grace = _code_budget_sync(session_id)
+            if paid >= 0:
+                limit = (paid + grace) if paid > 0 else ACCESS_CODE_GRACE_LIMIT
+                if limit > 0 and created >= limit:
+                    return {"code": "", "days": days, "used": False, "reason": "no_payment",
+                            "paid": paid, "codes_created": created, "grace": grace}
+
         email = ""
         with get_db() as conn:
             row = conn.execute("SELECT email FROM users WHERE session_id = ?", (session_id,)).fetchone()
             if row:
                 email = row["email"] or ""
-        code = create_access_code(session_id, email, ACCESS_CODE_DAYS)
+        code = create_access_code(session_id, email, days)
         used = False
         try:
             fresh = find_access_code(code)
             used = bool(fresh and fresh.get("used_at"))
         except Exception:
             pass
-        return {"code": code, "days": ACCESS_CODE_DAYS, "used": used}
+        return {"code": code, "days": days, "used": used}
     except Exception as e:
         log.warning("Access code issue failed for %s: %s", session_id, e)
         return {"code": "", "days": ACCESS_CODE_DAYS, "used": False}
@@ -2765,12 +2841,45 @@ def _check_yookassa_ip(request) -> bool:
     return False
 
 
-def _insert_payment_row(payment_id: str, session_id: str, status: str) -> None:
+def _insert_payment_row(payment_id: str, session_id: str, status: str, confirmation_url: str = "") -> None:
     with get_db() as conn:
         conn.execute(
-            "INSERT OR IGNORE INTO payments (payment_id, session_id, status, amount, created_at) VALUES (?, ?, ?, ?, datetime('now'))",
-            (payment_id, session_id, status, PRICE_RUB),
+            "INSERT OR IGNORE INTO payments (payment_id, session_id, status, amount, created_at, confirmation_url) "
+            "VALUES (?, ?, ?, ?, datetime('now'), ?)",
+            (payment_id, session_id, status, PRICE_RUB, confirmation_url or ""),
         )
+
+
+def _store_payment_url(payment_id: str, confirmation_url: str) -> None:
+    """Сохранить ссылку на оплату, чтобы /pay работал без запроса в ЮKassa."""
+    if not payment_id or not confirmation_url:
+        return
+    try:
+        with get_db() as conn:
+            conn.execute(
+                "UPDATE payments SET confirmation_url = ? WHERE payment_id = ? "
+                "AND (confirmation_url IS NULL OR confirmation_url = '')",
+                (confirmation_url, payment_id),
+            )
+    except Exception as e:
+        log.warning("store payment url %s: %s", payment_id, e)
+
+
+def _payment_url_stored(payment_id: str) -> str:
+    """Ссылка на оплату из БД; пустая строка, если её нет или колонки нет."""
+    if not payment_id:
+        return ""
+    try:
+        row = _fetch_payment_row(payment_id)
+    except Exception as e:
+        log.warning("payment url lookup %s: %s", payment_id, e)
+        return ""
+    if row is None:
+        return ""
+    try:
+        return str(row["confirmation_url"] or "")
+    except Exception:
+        return ""
 
 
 def _fetch_payment_row(pid: str):
@@ -2993,6 +3102,72 @@ async def index(request: Request, response: Response, sid: Optional[str] = Cooki
     unlimited = await ais_unlimited(sid)
     resp = templates.TemplateResponse("index.html", {"request": request, "languages": LANGUAGES, "engines": ENGINES, "unlimited": unlimited, "free_trials_used": user["free_trials_used"], "free_trials_total": FREE_TRIALS, "trials_left": max(0, FREE_TRIALS - user["free_trials_used"]), "canonical_url": f"{BASE_URL}/", "max_files": MAX_FILES_PER_REQUEST, "payments_enabled": PAYMENTS_ENABLED, "yandexgpt_available": bool(yandexgpt_client), "gigachat_available": _gigachat_available()})
     _apply_sid_cookie(resp, sid)
+    if unlimited and ACCESS_CODE_ENABLED:
+        code = ""
+        reason = ""
+        try:
+            info = await asyncio.to_thread(_ensure_code_sync, sid) or {}
+            code = str(info.get("code") or "").strip()
+            reason = str(info.get("reason") or "")
+        except Exception as e:
+            log.warning("index access code: %s", e)
+        block = ""
+        if code:
+            block = (
+                '<div id="tgCodeBar" style="max-width:760px;margin:18px auto 0;padding:14px 16px;'
+                'border:1px solid #c7d2fe;background:#eef2ff;border-radius:14px;text-align:center;'
+                'font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:15px;color:#1b2430">'
+                '&#128273; <b>Код доступа для бота:</b> '
+                '<span style="letter-spacing:.08em;font-size:18px;font-weight:700">' + code + '</span>'
+                '<div style="font-size:13px;color:#4b5563;margin-top:6px">'
+                'В Telegram отправьте: <code style="background:#fff;padding:2px 6px;border-radius:6px">/code ' + code + '</code>'
+                ' &middot; <a href="/my" style="color:#2563eb;text-decoration:none">Моя подписка</a>'
+                ' &middot; <a href="/pay" style="color:#2563eb;text-decoration:none">Оплата</a>'
+                '</div></div>'
+            )
+        elif reason == "no_payment":
+            block = (
+                '<div id="tgCodeBar" style="max-width:760px;margin:18px auto 0;padding:14px 16px;'
+                'border:1px solid #c7d2fe;background:#eef2ff;border-radius:14px;text-align:center;'
+                'font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:15px;color:#1b2430">'
+                '<b>Код по этой оплате уже использован</b> &mdash; новый после новой оплаты'
+                '<div style="font-size:13px;color:#4b5563;margin-top:6px">'
+                '<a href="/my" style="color:#2563eb;text-decoration:none">Моя подписка</a>'
+                ' &middot; <a href="/pay" style="color:#2563eb;text-decoration:none">Оплата</a>'
+                '</div></div>'
+            )
+        if block:
+            try:
+                html_text = resp.body.decode("utf-8", "ignore")
+                if "</body>" in html_text and "tgCodeBar" not in html_text:
+                    html_text = html_text.replace("</body>", block + "</body>", 1)
+                    resp.body = html_text.encode("utf-8")
+                    resp.headers["content-length"] = str(len(resp.body))
+            except Exception as e:
+                log.warning("index inject: %s", e)
+    try:
+        nav = (
+            '<div id="payNav" style="max-width:760px;margin:18px auto 0;padding:12px 16px;'
+            'border:1px solid #e3e8ef;background:#fff;border-radius:14px;text-align:center;'
+            'font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:14px;color:#1b2430">'
+        )
+        if unlimited:
+            nav += ('&#10003; <b>Подписка активна</b> &middot; '
+                    '<a href="/my" style="color:#2563eb;text-decoration:none">Моя подписка и код для бота</a>')
+        elif PAYMENTS_ENABLED:
+            nav += ('<a href="/pay" style="color:#2563eb;text-decoration:none;font-weight:700">'
+                    'Оплатить подписку — ' + str(PRICE_RUB).split('.')[0] + ' &#8381;</a> &middot; '
+                    '<a href="/my" style="color:#2563eb;text-decoration:none">Моя подписка</a>')
+        else:
+            nav += '<a href="/my" style="color:#2563eb;text-decoration:none">Моя подписка</a>'
+        nav += '</div>'
+        html_text = resp.body.decode("utf-8", "ignore")
+        if "</body>" in html_text and "payNav" not in html_text:
+            html_text = html_text.replace("</body>", nav + "</body>", 1)
+            resp.body = html_text.encode("utf-8")
+            resp.headers["content-length"] = str(len(resp.body))
+    except Exception as e:
+        log.warning("index nav inject: %s", e)
     return resp
 
 
@@ -3006,9 +3181,11 @@ async def my_page(request: Request, sid: Optional[str] = Cookie(None)):
     if user and user.get("unlimited_until"):
         until = str(user["unlimited_until"])[:10]
     code = ""
+    code_reason = ""
     if unlimited and ACCESS_CODE_ENABLED:
-        info = await asyncio.to_thread(_ensure_code_sync, sid)
-        code = info.get("code") or ""
+        info = await asyncio.to_thread(_ensure_code_sync, sid) or {}
+        code = str(info.get("code") or "")
+        code_reason = str(info.get("reason") or "")
     bot = _clean_env("TELEGRAM_BOT_USERNAME", "").lstrip("@")
     bot_row = f'<p>Бот: <a href="https://t.me/{bot}" style="color:#2563eb">@{bot}</a></p>' if bot else ""
     if unlimited:
@@ -3019,7 +3196,12 @@ async def my_page(request: Request, sid: Optional[str] = Cookie(None)):
             f'<div style="font-size:26px;font-weight:700;letter-spacing:0.08em">{code or "—"}</div>'
             f'<div style="font-size:13px;color:#64748b;margin-top:8px">В боте отправьте: <code>/code {code or "КОД"}</code></div>'
             f'</div>'
-        ) if code else '<p style="color:#b45309">Код выдаётся после оплаты подписки.</p>'
+        ) if code else (
+            '<p style="color:#b45309;margin:0 0 8px">Код по этой оплате уже использован. Новый код — после новой оплаты подписки.</p>'
+            '<p style="font-size:13px;color:#64748b"><a href="/pay" style="color:#2563eb">Оплатить продление — 299 ₽</a></p>'
+            if code_reason == "no_payment" else
+            '<p style="color:#b45309">Код выдаётся после оплаты подписки.</p>'
+        )
     else:
         status = f'<h2 style="color:#b45309;margin:0 0 8px">Подписка не активна</h2><p style="margin:0 0 16px;color:#64748b">Бесплатных попыток осталось: {trials if trials is not None else "—"}</p>'
         code_block = f'<p><a href="/pay" style="color:#2563eb">Оплатить подписку — 299 ₽</a></p><p style="font-size:13px;color:#64748b">Уже оплатили? <a href="/claim" style="color:#2563eb">Восстановить доступ</a></p>'
@@ -4223,14 +4405,23 @@ async def create_payment(request: Request, response: Response, email: str = Form
         raise HTTPException(400, "Подписка уже есть")
     existing_pid = await asyncio.to_thread(_pending_payment_recent, sid)
     if existing_pid:
+        stored_url = await asyncio.to_thread(_payment_url_stored, existing_pid)
+        old = None
+        old_status = None
         try:
             old = await _verify_payment(existing_pid)
-            old_url = getattr(getattr(old, "confirmation", None), "confirmation_url", None)
-            old_token = getattr(getattr(old, "confirmation", None), "confirmation_token", None) or ""
-        except Exception:
-            old_url = None
-            old_token = None
-        if (old_url or old_token) and getattr(old, "status", None) == "pending":
+            old_status = getattr(old, "status", None)
+        except Exception as e:
+            log.warning("reuse verify %s: %s", existing_pid, e)
+        if not old_status:
+            try:
+                row = await asyncio.to_thread(_fetch_payment_row, existing_pid)
+                old_status = row["status"] if row is not None else None
+            except Exception:
+                old_status = None
+        old_url = stored_url or getattr(getattr(old, "confirmation", None), "confirmation_url", None) or ""
+        old_token = getattr(getattr(old, "confirmation", None), "confirmation_token", None) or ""
+        if old_url and old_status in (None, "pending"):
             log.info("Reusing pending payment %s for %s", existing_pid, sid)
             resp = {"confirmation_url": old_url, "payment_id": existing_pid, "reused": True, "confirmation_type": PAYMENT_CONFIRMATION_TYPE}
             if old_token:
@@ -4248,10 +4439,12 @@ async def create_payment(request: Request, response: Response, email: str = Form
             pid = data.get("id")
             if not pid:
                 raise HTTPException(502, detail={"message": "ЮKassa не вернула id платежа"})
-            await asyncio.to_thread(_insert_payment_row, pid, sid, data.get("status", "pending"))
             conf = data.get("confirmation") or {}
             url = conf.get("confirmation_url") or ""
             token = conf.get("confirmation_token") or ""
+            await asyncio.to_thread(_insert_payment_row, pid, sid, data.get("status", "pending"), url)
+            if url:
+                await asyncio.to_thread(_store_payment_url, pid, url)
             if not url and not token:
                 raise HTTPException(502, detail={"message": "ЮKassa не вернула ссылку на оплату"})
             resp = {"confirmation_url": url, "payment_id": pid, "confirmation_type": PAYMENT_CONFIRMATION_TYPE}
@@ -4405,6 +4598,11 @@ async def access_code(sid: Optional[str] = Cookie(None)):
         raise HTTPException(403, "Код выдаётся после оплаты подписки")
     info = await asyncio.to_thread(_ensure_code_sync, sid)
     if not info.get("code"):
+        if (info or {}).get("reason") == "no_payment":
+            raise HTTPException(403, detail={
+                "message": "По этой оплате код уже выдан. Новый код — после новой оплаты подписки.",
+                "action": "pay",
+            })
         raise HTTPException(503, "Не удалось создать код, попробуйте позже")
     return info
 
@@ -4449,14 +4647,17 @@ async def pay_link(sid: Optional[str] = Cookie(None)):
             created_at = row["created_at"]
     except Exception as e:
         log.warning("pay_link row lookup %s: %s", pid, e)
-    url = ""
-    try:
-        real = await _verify_payment(pid)
-        if real is not None:
-            url = getattr(getattr(real, "confirmation", None), "confirmation_url", "") or ""
-    except Exception as e:
-        log.warning("pay_link verify %s: %s", pid, e)
-        url = ""
+    url = await asyncio.to_thread(_payment_url_stored, pid)
+    if not url:
+        try:
+            real = await _verify_payment(pid)
+            if real is not None:
+                url = getattr(getattr(real, "confirmation", None), "confirmation_url", "") or ""
+                if url:
+                    await asyncio.to_thread(_store_payment_url, pid, url)
+        except Exception as e:
+            log.warning("pay_link verify %s: %s", pid, e)
+            url = ""
     return {"payment_id": pid, "status": status, "created_at": created_at, "url": url}
 
 
@@ -4473,16 +4674,23 @@ async def pay_page(request: Request, response: Response, sid: Optional[str] = Co
         pid = ""
     if pid:
         try:
-            real = await _verify_payment(pid)
-            if real is not None:
-                url = getattr(getattr(real, "confirmation", None), "confirmation_url", "") or ""
-        except Exception as e:
-            log.warning("pay_page verify %s: %s", pid, e)
+            url = await asyncio.to_thread(_payment_url_stored, pid)
+        except Exception:
             url = ""
+        if not url:
+            try:
+                real = await _verify_payment(pid)
+                if real is not None:
+                    url = getattr(getattr(real, "confirmation", None), "confirmation_url", "") or ""
+                    if url:
+                        await asyncio.to_thread(_store_payment_url, pid, url)
+            except Exception as e:
+                log.warning("pay_page verify %s: %s", pid, e)
+                url = ""
     if url:
         body = f'<div class="card"><p>Платёж <code>{pid}</code> уже создан.</p><p><a href="{url}" target="_blank" rel="noopener" style="word-break:break-all">{url}</a></p><p><button onclick="navigator.clipboard.writeText(\'{url}\')">Копировать ссылку</button> <a class="btn" href="{url}" target="_blank" rel="noopener">Открыть оплату</a></p><p class="hint">Не открывается? Отключите VPN, попробуйте другой браузер или скопируйте ссылку и открыть её на компьютере. Платёж уже создан — оплата по этой ссылке пройдёт.</p></div>'
     else:
-        body = '<div class="card"><p>Активного платежа нет. Укажите email и создайте:</p><form id="f"><input id="e" type="email" placeholder="email" required><button type="submit">Создать платёж</button></form><div id="r" class="hint"></div></div><script>document.getElementById("f").onsubmit=async function(ev){ev.preventDefault();var r=document.getElementById("r");var fd=new FormData();fd.append("email",document.getElementById("e").value);r.textContent="Создаём…";try{var res=await fetch("/create-payment",{method:"POST",body:fd,credentials:"same-origin"});var d=await res.json().catch(function(){return {}});if(!res.ok){var dd=d.detail;r.textContent=(dd&&dd.message)||dd||("HTTP "+res.status);return;}location.reload();}catch(err){r.textContent="Сеть: "+err.message;}};</script>'
+        body = '<div class="card"><p>Активного платежа нет. Укажите email и создайте:</p><form id="f"><input id="e" type="email" placeholder="email" required><button type="submit">Создать платёж</button></form><div id="r" class="hint"></div></div><script>document.getElementById("f").onsubmit=async function(ev){ev.preventDefault();var r=document.getElementById("r");var fd=new FormData();fd.append("email",document.getElementById("e").value);r.textContent="Создаём…";try{var res=await fetch("/create-payment",{method:"POST",body:fd,credentials:"same-origin"});var d=await res.json().catch(function(){return {}});if(!res.ok){var dd=d.detail;r.textContent=(dd&&dd.message)||dd||("HTTP "+res.status);return;}var u=d.confirmation_url||"";if(u){window.location.href=u;return;}r.textContent="Платёж создан, но ссылка не получена. Подождите и перезагрузите страницу.";setTimeout(function(){location.reload()},3000);}catch(err){r.textContent="Сеть: "+err.message;}};</script>'
     html = f'<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Оплата подписки</title><style>body{{font-family:-apple-system,sans-serif;max-width:640px;margin:0 auto;padding:20px;color:#1b2430}}.card{{background:#fff;border:1px solid #e3e8ef;border-radius:14px;padding:18px;margin-top:14px}}input{{width:100%;padding:12px;border:1px solid #e3e8ef;border-radius:10px;margin:8px 0;font-size:16px}}button,.btn{{display:inline-block;padding:12px 16px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-size:16px;font-weight:600;cursor:pointer;margin-top:8px;text-decoration:none}}.hint{{font-size:13px;color:#6b7785;margin-top:10px}}code{{background:#f5f7fb;padding:2px 6px;border-radius:6px}}</style></head><body><h1>Подписка «Безлимит» — {PRICE_RUB} ₽</h1>{body}<p class="hint"><a href="/">На главную</a></p></body></html>'
     out = HTMLResponse(html)
     return _apply_sid_cookie(out, sid)
