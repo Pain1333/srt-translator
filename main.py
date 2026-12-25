@@ -294,7 +294,8 @@ _giga_consecutive_timeouts = 0
 
 
 def _gigachat_available() -> bool:
-    return bool(cloudru_client) and _gigachat_ok and time.time() >= _gigachat_block_until and not _breaker_gigachat.is_open()
+    # _gigachat_ok больше не участвует: после таймаута он сбрасывался и движок не возвращался. Фатальные ошибки держит _gigachat_block_until (6 ч).
+    return bool(cloudru_client) and time.time() >= _gigachat_block_until and not _breaker_gigachat.is_open()
 
 
 def _mark_gigachat_dead(reason: str, block_sec: int = 3600):
@@ -343,7 +344,7 @@ async def _giga_request(messages: list, *, max_tokens: int, timeout: float, temp
     try:
         return await cloudru_client.chat.completions.create(
             model=GIGACHAT_MODEL, messages=messages,
-            temperature=temperature, max_tokens=max_tokens, extra_body=extra,
+            temperature=temperature, max_tokens=max_tokens, extra_body=extra, timeout=timeout,
         )
     except Exception as e:
         status = getattr(e, "status_code", None)
@@ -709,6 +710,9 @@ async def _gigachat_reprobe_loop():
                 log.error("GigaChat reprobe: конфигурация неверна (HTTP %s, model=%s) — следующая попытка через %d мин", status, GIGACHAT_MODEL, GIGACHAT_FATAL_BLOCK_SEC // 60)
             else:
                 log.info("GigaChat reprobe still failing: %s", e)
+                if time.time() >= _gigachat_block_until:
+                    _gigachat_block_until = time.time() + 120
+                    log.info("GigaChat: пауза 120 с, следующая проверка позже")
 
 
 async def _periodic_cache_cleanup():
