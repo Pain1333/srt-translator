@@ -267,6 +267,9 @@ def _giga_extra_body() -> dict:
     if _GIGA_EXTRA_OK and _GIGA_EXTRA_USER:
         for _k, _v in _GIGA_EXTRA_USER.items():
             body[_k] = _v
+    _reasoning_off = _clean_env("GIGACHAT_DISABLE_REASONING", "0").strip().lower() in ("1", "true", "yes", "on")
+    if _reasoning_off and "reasoning" not in body:
+        body["reasoning"] = {"enabled": False}
     return body
 GIGACHAT_TIMEOUT = max(5, int(_clean_env("GIGACHAT_TIMEOUT", "25")))
 GIGACHAT_POLISH_TIMEOUT = max(5, int(_clean_env("GIGACHAT_POLISH_TIMEOUT", "20")))
