@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from hmac import compare_digest
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import quote, urlsplit
 from xml.sax.saxutils import escape as xml_escape
 from html import escape as html_escape
@@ -378,7 +378,7 @@ async def _sber_get_token(force: bool = False) -> str:
         except httpx.TimeoutException as e:
             raise asyncio.TimeoutError("GigaChat sber oauth timeout") from e
         if _r.status_code >= 400:
-            log.warning("GigaChat sber HTTP %s: model=%r payload_keys=%s body=%r", _r.status_code, _use_model, sorted(_payload.keys()), _r.text[:500])
+            log.warning("GigaChat sber oauth HTTP %s: body=%r", _r.status_code, _r.text[:500])
             raise _SberHTTPError(_r.status_code, _r.text)
         _d = _r.json() or {}
         _tok = _d.get("access_token") or ""
