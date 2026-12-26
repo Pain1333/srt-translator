@@ -238,6 +238,60 @@ SBER_API_BASE = _clean_env("SBER_API_BASE", "https://api.giga.chat/v1").rstrip("
 SBER_SCOPE = _clean_env("SBER_SCOPE", "GIGACHAT_API_PERS")
 SBER_MODEL = _clean_env("SBER_MODEL", "GigaChat")
 SBER_TOKEN_TTL_SEC = max(120, int(_clean_env("SBER_TOKEN_TTL_SEC", "1500")))
+# === SSL для GigaChat (Сбер): цепочка подписана Russian Trusted Root CA (Минцифры) ===
+SBER_SSL_VERIFY = (_clean_env("SBER_SSL_VERIFY", "auto") or "auto").strip().lower()
+_SBER_CA_URLS = (
+    "https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt",
+    "https://gu-st.ru/content/lending/russian_trusted_sub_ca_pem.crt",
+)
+_sber_ca_path: Optional[str] = None
+_sber_ca_tried = False
+
+
+def _sber_ca_bundle() -> Optional[str]:
+    """certifi + Russian Trusted CA. Скачивается один раз, кладётся рядом с БД."""
+    global _sber_ca_path, _sber_ca_tried
+    if _sber_ca_path and os.path.exists(_sber_ca_path):
+        return _sber_ca_path
+    if _sber_ca_tried:
+        return None
+    _sber_ca_tried = True
+    try:
+        import certifi
+        with open(certifi.where(), "r", encoding="ascii", errors="ignore") as _f:
+            _parts = [_f.read()]
+        for _u in _SBER_CA_URLS:
+            try:
+                _r = httpx.get(_u, timeout=15.0, verify=False)
+                if _r.status_code == 200 and "BEGIN CERTIFICATE" in _r.text:
+                    _parts.append(_r.text)
+            except Exception as e:
+                log.warning("Sber CA: не скачался %s: %s", _u, e)
+        if len(_parts) < 3:
+            log.warning("Sber CA: корневые сертификаты Минцифры не получены")
+            return None
+        _dir = os.path.dirname(os.environ.get("DATABASE_PATH", "app.db")) or "."
+        _path = os.path.join(_dir, "sber_ca_bundle.pem")
+        with open(_path, "w", encoding="ascii") as _f:
+            _f.write("\n".join(_parts))
+        _sber_ca_path = _path
+        log.info("Sber CA: бандл собран (%s)", _path)
+        return _path
+    except Exception as e:
+        log.warning("Sber CA bundle: %s", e)
+        return None
+
+
+def _sber_verify():
+    """True | путь к бандлу | False — для httpx(verify=...)."""
+    if SBER_SSL_VERIFY in ("0", "false", "no", "off"):
+        return False
+    _p = _sber_ca_bundle()
+    return _p if _p else True
+
+
+async def _sber_verify_async():
+    return await asyncio.to_thread(_sber_verify)
 
 GIGACHAT_MODEL = _clean_env(
     "GIGACHAT_MODEL",
@@ -260,6 +314,8 @@ def _normalize_gigachat_model(name: str) -> str:
 
 
 GIGACHAT_DISABLE_REASONING = _clean_env("GIGACHAT_DISABLE_REASONING", "0").strip().lower() in ("1", "true", "yes", "on")
+GIGACHAT_EXTRA_BODY = _clean_env("GIGACHAT_EXTRA_BODY", "")
+GIGACHAT_SORT = _clean_env("GIGACHAT_SORT", "")
 _GIGA_EXTRA_USER: Dict[str, object] = {}
 try:
     if GIGACHAT_EXTRA_BODY.strip():
@@ -317,7 +373,7 @@ async def _sber_get_token(force: bool = False) -> str:
             raise RuntimeError("SBER_AUTH_KEY не задан")
         _headers = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json", "RqUID": uuid.uuid4().hex, "Authorization": f"Basic {SBER_AUTH_KEY}"}
         try:
-            async with httpx.AsyncClient(timeout=25.0) as _cl:
+            async with httpx.AsyncClient(timeout=25.0, verify=await _sber_verify_async()) as _cl:
                 _r = await _cl.post(SBER_OAUTH_URL, headers=_headers, data={"scope": SBER_SCOPE})
         except httpx.TimeoutException as e:
             raise asyncio.TimeoutError("GigaChat sber oauth timeout") from e
@@ -348,7 +404,7 @@ class _SberCompletions:
         _tok = await _sber_get_token()
         _hdr = {"Authorization": f"Bearer {_tok}", "Accept": "application/json"}
         try:
-            async with httpx.AsyncClient(timeout=_to) as _cl:
+            async with httpx.AsyncClient(timeout=_to, verify=await _sber_verify_async()) as _cl:
                 _r = await _cl.post(f"{SBER_API_BASE}/chat/completions", headers=_hdr, json=_payload)
                 if _r.status_code == 401:
                     _tok = await _sber_get_token(force=True)
