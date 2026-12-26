@@ -378,6 +378,7 @@ async def _sber_get_token(force: bool = False) -> str:
         except httpx.TimeoutException as e:
             raise asyncio.TimeoutError("GigaChat sber oauth timeout") from e
         if _r.status_code >= 400:
+            log.warning("GigaChat sber HTTP %s: model=%r payload_keys=%s body=%r", _r.status_code, _use_model, sorted(_payload.keys()), _r.text[:500])
             raise _SberHTTPError(_r.status_code, _r.text)
         _d = _r.json() or {}
         _tok = _d.get("access_token") or ""
@@ -413,6 +414,7 @@ class _SberCompletions:
         except httpx.TimeoutException as e:
             raise asyncio.TimeoutError(f"GigaChat sber timeout {_to}s") from e
         if _r.status_code >= 400:
+            log.warning("GigaChat sber HTTP %s: model=%r payload_keys=%s body=%r", _r.status_code, _use_model, sorted(_payload.keys()), _r.text[:500])
             raise _SberHTTPError(_r.status_code, _r.text)
         _d = _r.json()
         try:
@@ -4811,6 +4813,67 @@ async def diag_gigachat(request: Request, model: Optional[str] = None):
         except Exception:
             out["body"] = None
     return out
+
+
+@app.get("/diag/sber")
+async def diag_sber(request: Request) -> Any:
+    _require_diag(request)
+    result: Dict[str, Any] = {"provider": GIGACHAT_PROVIDER, "model": SBER_MODEL, "api_base": SBER_API_BASE}
+    try:
+        token = await _sber_get_token() if inspect.iscoroutinefunction(_sber_get_token) else _sber_get_token()
+        result["oauth"] = {"ok": True, "token_len": len(token)}
+    except Exception as e:
+        result["oauth"] = {"ok": False, "error": str(e)}
+        result["models"] = {"error": "oauth failed"}
+        result["chat"] = {"error": "oauth failed"}
+        return result
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    try:
+        _rm = requests.get(f"{SBER_API_BASE}/models", headers=headers, timeout=30)
+        models_obj: Dict[str, Any] = {"status": _rm.status_code, "body_head": _rm.text[:1000]}
+        try:
+            parsed = _rm.json()
+            items = None
+            if isinstance(parsed, dict):
+                for k in ("data", "models", "items", "result"):
+                    v = parsed.get(k)
+                    if isinstance(v, list):
+                        items = v
+                        break
+            elif isinstance(parsed, list):
+                items = parsed
+            model_ids = []
+            if isinstance(items, list):
+                for it in items:
+                    if isinstance(it, str):
+                        model_ids.append(it)
+                    elif isinstance(it, dict):
+                        for k in ("id", "name", "model", "title"):
+                            v = it.get(k)
+                            if isinstance(v, str):
+                                model_ids.append(v)
+                                break
+            if model_ids:
+                uniq = []
+                seen = set()
+                for m in model_ids:
+                    if m not in seen:
+                        seen.add(m); uniq.append(m)
+                models_obj["models"] = uniq
+                if SBER_MODEL not in uniq:
+                    models_obj["model_in_list"] = False
+                    models_obj["suggested"] = next((m for m in uniq if "gigachat" in m.lower()), uniq[0])
+        except Exception:
+            pass
+        result["models"] = models_obj
+    except Exception as e:
+        result["models"] = {"error": str(e)}
+    try:
+        _rc = requests.post(f"{SBER_API_BASE}/chat/completions", headers=headers, json={"model": SBER_MODEL, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 64}, timeout=30)
+        result["chat"] = {"status": _rc.status_code, "body_head": _rc.text[:1000]}
+    except Exception as e:
+        result["chat"] = {"error": str(e)}
+    return result
 
 
 @app.get("/diag/yookassa", include_in_schema=False)
