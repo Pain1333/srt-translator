@@ -229,7 +229,21 @@ def _yc_model_uri() -> str:
 
 CLOUDRU_BASE_URL = _clean_env("CLOUDRU_BASE_URL", "https://foundation-models.api.cloud.ru/v1").rstrip("/")
 CLOUDRU_API_KEY = _clean_env("CLOUDRU_API_KEY")
-GIGACHAT_MODEL = _clean_env("GIGACHAT_MODEL", "GigaChat/GigaChat-2-Pro")
+
+# === Провайдер GigaChat: cloudru (агрегатор) или sber (родной API) ===
+GIGACHAT_PROVIDER = (_clean_env("GIGACHAT_PROVIDER", "cloudru").strip().lower() or "cloudru")
+SBER_AUTH_KEY = _clean_env("SBER_AUTH_KEY", "")
+SBER_OAUTH_URL = _clean_env("SBER_OAUTH_URL", "https://ngw.devices.sberbank.ru:9443/api/v2/oauth")
+SBER_API_BASE = _clean_env("SBER_API_BASE", "https://api.giga.chat/v1").rstrip("/")
+SBER_SCOPE = _clean_env("SBER_SCOPE", "GIGACHAT_API_PERS")
+SBER_MODEL = _clean_env("SBER_MODEL", "GigaChat")
+SBER_TOKEN_TTL_SEC = max(120, int(_clean_env("SBER_TOKEN_TTL_SEC", "1500")))
+
+GIGACHAT_MODEL = _clean_env(
+    "GIGACHAT_MODEL",
+    SBER_MODEL if GIGACHAT_PROVIDER == "sber" else "GigaChat/GigaChat-2-Pro",
+)
+SBER_API_URL = SBER_API_BASE
 
 
 def _normalize_gigachat_model(name: str) -> str:
@@ -237,15 +251,15 @@ def _normalize_gigachat_model(name: str) -> str:
     n = (name or "").strip()
     if not n or "/" in n or n.startswith("gpt://"):
         return n
+    if GIGACHAT_PROVIDER == "sber":
+        return n
     if n.lower().startswith("gigachat"):
         return f"GigaChat/{n}"
     return n
 
 
-GIGACHAT_MODEL = _normalize_gigachat_model(GIGACHAT_MODEL)
-GIGACHAT_CONTEXT = int(_clean_env("GIGACHAT_CONTEXT", "3"))
-GIGACHAT_SORT = _clean_env("GIGACHAT_SORT", "")
-GIGACHAT_EXTRA_BODY = _clean_env("GIGACHAT_EXTRA_BODY", "")
+
+GIGACHAT_DISABLE_REASONING = _clean_env("GIGACHAT_DISABLE_REASONING", "0").strip().lower() in ("1", "true", "yes", "on")
 _GIGA_EXTRA_USER: Dict[str, object] = {}
 try:
     if GIGACHAT_EXTRA_BODY.strip():
@@ -267,25 +281,116 @@ def _giga_extra_body() -> dict:
     if _GIGA_EXTRA_OK and _GIGA_EXTRA_USER:
         for _k, _v in _GIGA_EXTRA_USER.items():
             body[_k] = _v
-    _reasoning_off = _clean_env("GIGACHAT_DISABLE_REASONING", "0").strip().lower() in ("1", "true", "yes", "on")
-    if _reasoning_off and "reasoning" not in body:
+    if GIGACHAT_DISABLE_REASONING and "reasoning" not in body:
         body["reasoning"] = {"enabled": False}
     return body
-GIGACHAT_TIMEOUT = max(5, int(_clean_env("GIGACHAT_TIMEOUT", "25")))
+GIGACHAT_TIMEOUT = max(5, int(_clean_env("GIGACHAT_TIMEOUT", "60")))
 GIGACHAT_POLISH_TIMEOUT = max(5, int(_clean_env("GIGACHAT_POLISH_TIMEOUT", "20")))
 GIGACHAT_MAX_TOKENS = max(400, int(_clean_env("GIGACHAT_MAX_TOKENS", "2500")))
 POLISH_BACKOFF_SEC = max(30, int(_clean_env("POLISH_BACKOFF_SEC", "300")))
 GIGACHAT_PROBE_TIMEOUT = max(5, int(_clean_env("GIGACHAT_PROBE_TIMEOUT", "25")))
-GIGACHAT_PING_TIMEOUT    = max(3,   int(_clean_env("GIGACHAT_PING_TIMEOUT",    "8")))
+GIGACHAT_PING_TIMEOUT    = max(3,   int(_clean_env("GIGACHAT_PING_TIMEOUT",    "45")))
 GIGACHAT_FATAL_BLOCK_SEC = max(300, int(_clean_env("GIGACHAT_FATAL_BLOCK_SEC", "21600")))
 GIGACHAT_REPROBE_SEC = max(0, int(_clean_env("GIGACHAT_REPROBE_SEC", "60")))
 
+class _SberHTTPError(Exception):
+    def __init__(self, status_code: int, body: str):
+        super().__init__(f"GigaChat HTTP {status_code}: {body[:200]}")
+        self.status_code = status_code
+        self.body = body
+
+
+_sber_token = ""
+_sber_token_exp = 0.0
+_sber_token_lock = asyncio.Lock()
+
+
+async def _sber_get_token(force: bool = False) -> str:
+    """OAuth: POST /api/v2/oauth, Basic-ключ + RqUID, токен живёт 30 минут."""
+    global _sber_token, _sber_token_exp
+    if not force and _sber_token and time.time() < _sber_token_exp:
+        return _sber_token
+    async with _sber_token_lock:
+        if not force and _sber_token and time.time() < _sber_token_exp:
+            return _sber_token
+        if not SBER_AUTH_KEY:
+            raise RuntimeError("SBER_AUTH_KEY не задан")
+        _headers = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json", "RqUID": uuid.uuid4().hex, "Authorization": f"Basic {SBER_AUTH_KEY}"}
+        try:
+            async with httpx.AsyncClient(timeout=25.0) as _cl:
+                _r = await _cl.post(SBER_OAUTH_URL, headers=_headers, data={"scope": SBER_SCOPE})
+        except httpx.TimeoutException as e:
+            raise asyncio.TimeoutError("GigaChat sber oauth timeout") from e
+        if _r.status_code >= 400:
+            raise _SberHTTPError(_r.status_code, _r.text)
+        _d = _r.json() or {}
+        _tok = _d.get("access_token") or ""
+        if not _tok:
+            raise RuntimeError("GigaChat oauth: нет access_token в ответе")
+        _ttl = float(SBER_TOKEN_TTL_SEC)
+        _exp = _d.get("expires_at")
+        if isinstance(_exp, (int, float)) and _exp > 0:
+            _exp_sec = _exp / 1000.0 if _exp > 1e12 else float(_exp)
+            _ttl = max(60.0, min(_ttl, _exp_sec - time.time() - 60.0))
+        _sber_token = _tok
+        _sber_token_exp = time.time() + _ttl
+        log.info("GigaChat sber: токен получен, действует %d с", int(_ttl))
+        return _tok
+
+
+class _SberCompletions:
+    async def create(self, *, model=None, messages=None, temperature=None, max_tokens=None, timeout=None, extra_body=None, **kwargs):
+        _use_model = model or SBER_MODEL
+        _payload = {"model": _use_model, "messages": messages or []}
+        if temperature is not None: _payload["temperature"] = temperature
+        if max_tokens is not None: _payload["max_tokens"] = max_tokens
+        _to = float(timeout or GIGACHAT_TIMEOUT)
+        _tok = await _sber_get_token()
+        _hdr = {"Authorization": f"Bearer {_tok}", "Accept": "application/json"}
+        try:
+            async with httpx.AsyncClient(timeout=_to) as _cl:
+                _r = await _cl.post(f"{SBER_API_BASE}/chat/completions", headers=_hdr, json=_payload)
+                if _r.status_code == 401:
+                    _tok = await _sber_get_token(force=True)
+                    _hdr["Authorization"] = f"Bearer {_tok}"
+                    _r = await _cl.post(f"{SBER_API_BASE}/chat/completions", headers=_hdr, json=_payload)
+        except httpx.TimeoutException as e:
+            raise asyncio.TimeoutError(f"GigaChat sber timeout {_to}s") from e
+        if _r.status_code >= 400:
+            raise _SberHTTPError(_r.status_code, _r.text)
+        _d = _r.json()
+        try:
+            _ch = _d["choices"][0]
+            _content = ((_ch.get("message") or {}).get("content")) or ""
+            _finish = _ch.get("finish_reason")
+        except Exception:
+            raise RuntimeError("GigaChat sber: неожиданный формат ответа")
+        _usage = _d.get("usage")
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=_content), finish_reason=_finish, index=0)], model=_use_model, usage=types.SimpleNamespace(**_usage) if isinstance(_usage, dict) else None)
+
+
+class _SberChat:
+    def __init__(self): self.completions = _SberCompletions()
+
+
+class _SberClient:
+    def __init__(self): self.chat = _SberChat()
+
+
 cloudru_client = None
-if CLOUDRU_API_KEY:
+if GIGACHAT_PROVIDER == "sber":
+    if SBER_AUTH_KEY:
+        cloudru_client = _SberClient()
+        if not GIGACHAT_MODEL or "/" in GIGACHAT_MODEL:
+            log.warning("provider=sber: GIGACHAT_MODEL=%r — использую %r", GIGACHAT_MODEL, SBER_MODEL)
+            GIGACHAT_MODEL = SBER_MODEL
+        GIGACHAT_SORT = ""
+        log.info("GigaChat provider=sber: model=%s api=%s scope=%s", GIGACHAT_MODEL, SBER_API_BASE, SBER_SCOPE)
+    else:
+        log.warning("provider=sber, но SBER_AUTH_KEY не задан — движок выключен")
+elif CLOUDRU_API_KEY:
     cloudru_client = AsyncOpenAI(api_key=CLOUDRU_API_KEY, base_url=CLOUDRU_BASE_URL, timeout=30.0, max_retries=0, http_client=_SHARED_HTTP_CLIENT)
-    log.info("GigaChat: model=%s url=%s sort=%r timeout=%d", GIGACHAT_MODEL, CLOUDRU_BASE_URL, GIGACHAT_SORT or None, GIGACHAT_TIMEOUT)
-    if GIGACHAT_SORT:
-        log.info("GigaChat: параметр provider.sort=%r отправляется в запросах; если Cloud.ru отвечает 400/404 — очистите GIGACHAT_SORT", GIGACHAT_SORT)
+    log.info("GigaChat provider=%s model=%s url=%s", GIGACHAT_PROVIDER, GIGACHAT_MODEL, CLOUDRU_BASE_URL)
 
 _gigachat_ok = True
 _gigachat_block_until = 0.0
@@ -392,7 +497,7 @@ TRIAL_REFUND_FALLBACK_RATIO = min(1.0, max(0.0, float(_clean_env("TRIAL_REFUND_F
 
 # === СКОРОСТЬ ===
 YANDEX_BATCH_SIZE = max(1, int(_clean_env("YANDEX_BATCH_SIZE", "25")))
-GIGACHAT_BATCH_SIZE = max(1, int(_clean_env("GIGACHAT_BATCH_SIZE", "20")))
+GIGACHAT_BATCH_SIZE = max(1, int(_clean_env("GIGACHAT_BATCH_SIZE", "8")))
 BATCH_CONCURRENCY = max(1, int(_clean_env("BATCH_CONCURRENCY", "6")))
 YANDEX_CONCURRENCY = max(1, int(_clean_env("YANDEX_CONCURRENCY", "8")))
 YANDEX_TIMEOUT = float(_clean_env("YANDEX_TIMEOUT", "35"))
@@ -643,8 +748,8 @@ async def _probe_gigachat():
     try:
         await asyncio.wait_for(
             _giga_request(
-                messages=[{"role": "user", "content": "ping"}],
-                max_tokens=1, temperature=0,
+                messages=[{"role": "user", "content": "Ответь одним словом: ок"}],
+                max_tokens=64, temperature=0,
                 timeout=float(GIGACHAT_PING_TIMEOUT),
             ),
             timeout=float(GIGACHAT_PING_TIMEOUT) + 2,
@@ -689,7 +794,7 @@ async def _gigachat_reprobe_loop():
                 cloudru_client.chat.completions.create(
                     model=GIGACHAT_MODEL,
                     messages=[{"role": "user", "content": "ping"}],
-                    max_tokens=1, temperature=0,
+                    max_tokens=64, temperature=0,
                     extra_body=_giga_extra_body(),
                 ),
                 timeout=float(GIGACHAT_PING_TIMEOUT),
@@ -769,17 +874,51 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Subtitle Translator", lifespan=lifespan)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+def _template_ok(path: str, quiet: bool = False) -> bool:
+    """Целый ли шаблон: парсится Jinja и блоки сбалансированы."""
+    try:
+        if not os.path.exists(path):
+            return False
+        with open(path, "r", encoding="utf-8") as _f:
+            src = _f.read()
+        if not src.strip():
+            return False
+        _open_blocks = src.count("{% block")
+        _close_blocks = src.count("{% endblock")
+        if _open_blocks != _close_blocks:
+            if not quiet:
+                log.warning("шаблон %s: блоки не сбалансированы (%d открыто, %d закрыто)", path, _open_blocks, _close_blocks)
+            return False
+        import jinja2 as _j2
+        _j2.Environment().parse(src)
+        return True
+    except Exception as e:
+        if not quiet:
+            log.warning("шаблон %s отклонён: %s", path, e)
+        return False
+
+
 # Пользователь заливает index.html в корень, а Jinja2Templates читает templates/.
-# Подменяем заглушку загруженным шаблоном, если он больше.
+# Подменяем заглушку загруженным шаблоном, но только если он целый.
 def _sync_index_template() -> None:
     try:
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
         tpl = os.path.join("templates", "index.html")
+        if os.path.exists(tpl) and not _template_ok(tpl, quiet=True):
+            try:
+                with open(tpl, "w", encoding="utf-8") as _f:
+                    _f.write(_STUB_INDEX)
+                log.error("templates/index.html был повреждён — восстановлена заглушка (%d байт)", len(_STUB_INDEX))
+            except Exception as _e:
+                log.warning("restore stub: %s", _e)
         if not os.path.exists(root):
             return
         root_size = os.path.getsize(root)
         tpl_size = os.path.getsize(tpl) if os.path.exists(tpl) else 0
         if root_size > tpl_size + 1000:
+            if not _template_ok(root):
+                log.error("index.html в корне повреждён или обрезан (%d байт) — в templates/ НЕ копирую. Главная останется на заглушке: перезалейте файл целиком.", root_size)
+                return
             shutil.copyfile(root, tpl)
             log.info("templates/index.html обновлён из index.html (%d → %d байт)", tpl_size, root_size)
             for _name in ("translate_format.html", "base.html"):
@@ -789,13 +928,15 @@ def _sync_index_template() -> None:
                     if os.path.exists(_r):
                         _rs = os.path.getsize(_r)
                         _ts = os.path.getsize(_t) if os.path.exists(_t) else 0
-                        if _rs > _ts + 500:
+                        if _rs > _ts + 500 and _template_ok(_r):
                             shutil.copyfile(_r, _t)
                             log.info("templates/%s обновлён из корня (%d → %d байт)", _name, _ts, _rs)
                 except Exception as _e:
                     log.warning("sync %s: %s", _name, _e)
     except Exception as e:
         log.warning("sync index template: %s", e)
+
+
 
 
 _sync_index_template()
@@ -3547,7 +3688,6 @@ def _about_html() -> str:
         '<p class="when">Когда выбирать: финальный релиз, где важнее качество. Файлы до ~500 строк — разница во времени не критична.</p>'
         '<p class="when">Что учесть: если GigaChat не отвечает, редактура пропускается и вы получаете базовый перевод YandexGPT — он уже пригоден, просто без «причёсывания».</p></div>'
         '</div>'
-        '</div>'
 
         '<div class="card"><h2>🎭 Тон перевода</h2><ul>'
         '<li><b>Нейтральный</b> — по умолчанию, ровный стиль.</li>'
@@ -4595,7 +4735,7 @@ async def diag_gigachat(request: Request, model: Optional[str] = None):
             cloudru_client.chat.completions.create(
                 model=use_model,
                 messages=[{"role": "user", "content": "Ответь одним словом: ок"}],
-                max_tokens=16, temperature=0,
+                max_tokens=64, temperature=0,
                 extra_body=_giga_extra_body(),
             ),
             timeout=float(GIGACHAT_PROBE_TIMEOUT),
