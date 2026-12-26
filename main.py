@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from hmac import compare_digest
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Any
 from urllib.parse import quote, urlsplit
 from xml.sax.saxutils import escape as xml_escape
 from html import escape as html_escape
