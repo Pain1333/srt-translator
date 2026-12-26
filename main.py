@@ -252,7 +252,6 @@ _sber_ca_tried = False
 
 def _sber_ca_bundle() -> Optional[str]:
     """certifi + Russian Trusted CA. Скачивается один раз, кладётся рядом с БД."""
-    global _sber_ca_path, _sber_ca_tried
     if _sber_ca_path and os.path.exists(_sber_ca_path):
         return _sber_ca_path
     if _sber_ca_tried:
@@ -365,7 +364,6 @@ _sber_token_lock = asyncio.Lock()
 
 async def _sber_get_token(force: bool = False) -> str:
     """OAuth: POST /api/v2/oauth, Basic-ключ + RqUID, токен живёт 30 минут."""
-    global _sber_token, _sber_token_exp
     if not force and _sber_token and time.time() < _sber_token_exp:
         return _sber_token
     async with _sber_token_lock:
@@ -373,7 +371,7 @@ async def _sber_get_token(force: bool = False) -> str:
             return _sber_token
         if not SBER_AUTH_KEY:
             raise RuntimeError("SBER_AUTH_KEY не задан")
-        _headers = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json", "RqUID": uuid.uuid4().hex, "Authorization": f"Basic {SBER_AUTH_KEY}"}
+        _headers = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json", "RqUID": str(uuid.uuid4()), "Authorization": f"Basic {SBER_AUTH_KEY}"}
         try:
             async with httpx.AsyncClient(timeout=25.0, verify=await _sber_verify_async()) as _cl:
                 _r = await _cl.post(SBER_OAUTH_URL, headers=_headers, data={"scope": SBER_SCOPE})
@@ -397,6 +395,53 @@ async def _sber_get_token(force: bool = False) -> str:
         return _tok
 
 
+_SBER_MODELS: Optional[List[str]] = None
+
+
+async def _sber_load_models(token: str) -> List[str]:
+    """GET /models у GigaChat API: список id моделей, доступных ключу."""
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as _cl:
+            _r = await _cl.get(f"{SBER_API_BASE}/models", headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+        if _r.status_code >= 400:
+            log.warning("GigaChat sber: список моделей HTTP %s %s", _r.status_code, _r.text[:200])
+            _SBER_MODELS = []
+            return []
+        _d = _r.json() or {}
+        _ids = [str(m.get("id") or "") for m in (_d.get("data") or []) if isinstance(m, dict)]
+        _ids = [x for x in _ids if x]
+        _SBER_MODELS = _ids
+        log.info("GigaChat sber: доступные модели = %s", ", ".join(_ids[:10]) or "—")
+        return _ids
+    except Exception as e:
+        log.warning("GigaChat sber: список моделей не получен: %s", e)
+        _SBER_MODELS = []
+        return []
+
+
+async def _sber_models_list(token: str) -> list:
+    try:
+        async with httpx.AsyncClient(timeout=12.0) as _cl:
+            _r = await _cl.get(f"{SBER_API_BASE}/models", headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+        if _r.status_code >= 400:
+            return []
+        _d = _r.json()
+        _items = _d.get("data") if isinstance(_d, dict) else _d
+        if not isinstance(_items, list):
+            _items = _d.get("models") if isinstance(_d, dict) else []
+        _out = []
+        for _it in (_items or []):
+            if isinstance(_it, dict):
+                _v = _it.get("id") or _it.get("name") or _it.get("model")
+                if _v:
+                    _out.append(str(_v))
+            elif isinstance(_it, str):
+                _out.append(_it)
+        return _out
+    except Exception as _e:
+        log.warning("GigaChat sber: список моделей недоступен: %s", _e)
+        return []
+
 class _SberCompletions:
     async def create(self, *, model=None, messages=None, temperature=None, max_tokens=None, timeout=None, extra_body=None, **kwargs):
         _use_model = model or SBER_MODEL
@@ -405,6 +450,14 @@ class _SberCompletions:
         if max_tokens is not None: _payload["max_tokens"] = max_tokens
         _to = float(timeout or GIGACHAT_TIMEOUT)
         _tok = await _sber_get_token()
+        _model_fixed = False
+        if _SBER_MODELS is None:
+            await _sber_load_models(_tok)
+        if _SBER_MODELS and _use_model not in _SBER_MODELS:
+            _pick = SBER_MODEL if SBER_MODEL in _SBER_MODELS else _SBER_MODELS[0]
+            log.warning("GigaChat sber: модель %r недоступна, использую %r (доступны: %s)", _use_model, _pick, ", ".join(_SBER_MODELS[:8]))
+            _use_model = _pick
+            _payload["model"] = _use_model
         _hdr = {"Authorization": f"Bearer {_tok}", "Accept": "application/json"}
         try:
             async with httpx.AsyncClient(timeout=_to, verify=await _sber_verify_async()) as _cl:
@@ -415,6 +468,27 @@ class _SberCompletions:
                     _r = await _cl.post(f"{SBER_API_BASE}/chat/completions", headers=_hdr, json=_payload)
         except httpx.TimeoutException as e:
             raise asyncio.TimeoutError(f"GigaChat sber timeout {_to}s") from e
+        if _r.status_code in (400, 404) and not _model_fixed:
+            _model_fixed = True
+            _models = await _sber_models_list(_tok)
+            if _models and _use_model not in _models:
+                _pref = [m for m in _models if "gigachat" in m.lower()] or _models
+                _pick = None
+                for _k in ("pro", "max"):
+                    for _m in _pref:
+                        if _k in _m.lower():
+                            _pick = _m
+                            break
+                    if _pick:
+                        break
+                _new = _pick or _pref[0]
+                log.warning("GigaChat sber: модель %r недоступна, использую %r (доступны: %s)", _use_model, _new, ", ".join(_models[:10]))
+                _use_model = _new
+                _payload["model"] = _new
+                SBER_MODEL = _new
+                async with httpx.AsyncClient(timeout=_to) as _cl:
+                    _r = await _cl.post(f"{SBER_API_BASE}/chat/completions", headers=_hdr, json=_payload)
+
         if _r.status_code >= 400:
             log.warning("GigaChat sber HTTP %s: model=%r payload_keys=%s body=%r", _r.status_code, _use_model, sorted(_payload.keys()), _r.text[:500])
             raise _SberHTTPError(_r.status_code, _r.text)
@@ -467,7 +541,6 @@ def _gigachat_available() -> bool:
 
 
 def _mark_gigachat_dead(reason: str, block_sec: int = 3600):
-    global _gigachat_ok, _gigachat_block_until
     _gigachat_ok = False
     _gigachat_block_until = time.time() + block_sec
     _breaker_gigachat.open_until = time.time() + block_sec
@@ -492,7 +565,6 @@ def _is_timeout_error(e: BaseException) -> bool:
 
 def _mark_polish_dead(reason: str, block_sec: int = POLISH_BACKOFF_SEC) -> None:
     """Отключает только «полировку» Гибрида: перевод идёт базовым движком."""
-    global _polish_block_until
     _polish_block_until = time.time() + block_sec
     log.warning("GigaChat polish off %d s: %s", block_sec, reason)
 
@@ -799,7 +871,6 @@ async def _keepalive_loop():
 
 
 async def _probe_gigachat():
-    global _gigachat_ok, _gigachat_block_until, _gigachat_fatal_reason, _gigachat_last_error, _gigachat_last_probe_ms, _gigachat_last_probe_at, _giga_consecutive_timeouts
     if not cloudru_client:
         _gigachat_ok = False
         _gigachat_last_error = "CLOUDRU_API_KEY не задан"
@@ -840,7 +911,6 @@ async def _probe_gigachat():
 
 
 async def _gigachat_reprobe_loop():
-    global _gigachat_ok, _gigachat_block_until, _gigachat_fatal_reason, _gigachat_last_error, _gigachat_last_probe_at
     while True:
         await asyncio.sleep(max(30, GIGACHAT_REPROBE_SEC))
         if not cloudru_client or GIGACHAT_REPROBE_SEC <= 0:
@@ -1566,7 +1636,6 @@ def _parse_numbered_lines(text: str, expected: int) -> Optional[List[str]]:
 
 
 async def translate_yandexgpt(text: str, target_lang: str, glossary: Optional[Dict[str, str]] = None, tone: str = "neutral") -> str:
-    global _yandex_fatal_until, _yandex_rate_until
     if not yandexgpt_client or not text.strip():
         return text
     if ENABLE_SKIP_TARGET_LANG and is_already_target(text, target_lang):
@@ -1607,7 +1676,6 @@ async def translate_yandexgpt(text: str, target_lang: str, glossary: Optional[Di
 
 
 async def translate_yandexgpt_batch(texts: List[str], target_lang: str, context: List[str] = None, glossary: Optional[Dict[str, str]] = None, retries: int = 1, tone: str = "neutral") -> List[str]:
-    global _yandex_fatal_until
     if not yandexgpt_client or not texts:
         return texts
     if _breaker_yandex.is_open() or time.time() < _yandex_fatal_until:
@@ -1643,9 +1711,6 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str, context:
     if glossary:
         rules = "\n".join(f"- «{k}» → «{v}»" for k, v in glossary.items())
         glossary_block = f"\n\nГЛОССАРИЙ:\n{rules}\n"
-
-    async def _chunk(chunk: List[str]) -> List[str]:
-        global _yandex_fatal_until, _yandex_rate_until, _yandex_429_total
         if not chunk:
             return []
         if _breaker_yandex.is_open() or time.time() < _yandex_fatal_until:
@@ -1717,7 +1782,6 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str, context:
 
 
 async def translate_gigachat_batch(texts: List[str], target_lang: str, context: List[str] = None, glossary: Optional[Dict[str, str]] = None, retries: int = 0, tone: str = "neutral") -> List[str]:
-    global _polish_block_until, _giga_consecutive_timeouts
     if not texts:
         return texts
     if not cloudru_client:
@@ -1810,7 +1874,6 @@ async def translate_gigachat_batch(texts: List[str], target_lang: str, context: 
 
 
 async def translate_gigachat_polish_batch(originals: List[str], base_translations: List[str], target_lang: str, glossary: Optional[Dict[str, str]] = None, retries: int = 0, tone: str = "neutral") -> List[str]:
-    global _giga_consecutive_timeouts
     if not cloudru_client or not base_translations or not _polish_available():
         return base_translations
     glossary_block = ""
@@ -1851,7 +1914,6 @@ async def translate_gigachat_polish_batch(originals: List[str], base_translation
 
 
 async def translate_hybrid(text: str, target_lang: str, context: Optional[List[str]] = None, glossary: Optional[Dict[str, str]] = None, tone: str = "neutral") -> str:
-    global _giga_consecutive_timeouts
     if not text.strip():
         return text
     cached = await acache_get(text, "auto", target_lang, "hybrid", tone, glossary)
