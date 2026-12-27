@@ -32,6 +32,8 @@ from slowapi.errors import RateLimitExceeded
 from yookassa import Payment, Configuration
 
 from database import init_db, get_db
+from subtitle_utils import (ASS_TAG_RE, BRACE_RE, _NUM_LINE_RE, _NUM_LINE_RE2, _NOISE_RE, _UNTRANSLATED_WHITELIST_RE, strip_ass_tags, count_ass_tags, protect_tags, restore_tags, _parse_numbered_lines, auto_wrap, _hard_wrap, detect_untranslated, sanitize_filename, unique_name, normalize_srt_timestamps, decode_bytes_detailed, decode_bytes, _strip_n)
+
 
 # redeem_code_atomic появился позже; старый database.py не должен ронять импорт
 try:
@@ -148,16 +150,10 @@ for _path, _content in [
         with open(_path, "w", encoding="utf-8") as _f:
             _f.write(_content)
 
-ASS_TAG_RE = re.compile(r"\{\\[^}]*\}")
-BRACE_RE = re.compile(r"\{[^}]*\}")
 ASS_SECTION_RE = re.compile(r"^\[([^\]\r\n]{1,40})\]$")
-_UNTRANSLATED_WHITELIST_RE = re.compile(r"\b(?:Wi-?Fi|COVID|iPhone|iPad|Android|URL|HTTP|HTTPS|API|PDF|USB|HTML|CSS|JS|SEO|GPS|VPN|OK|DVD|TV|PC|ID|IT)\b", re.I)
 _SRT_TS_DOT_RE = re.compile(r"(\d{2}:\d{2}:\d{2})\.(\d{3})")
 _SPEAKER_PREFIX_RE = re.compile(r"^([A-ZА-ЯЁ][A-ZА-ЯЁ0-9 _\-]{1,30}):\s*(.+)$")
 _SPEAKER_BRACKET_RE = re.compile(r"^\[([A-ZА-ЯЁ][A-ZА-ЯЁ0-9 _\-]{1,30})\]\s*(.+)$")
-_NUM_LINE_RE = re.compile(r"^\s*[\[\(]?(\d{1,4})[\]\)]?\s*[\.\)\:\-–—]\s+(.+)$")
-_NUM_LINE_RE2 = re.compile(r"^\s*(\d{1,4})\s*[\.\)\:\-–—]\s*(.+)$")
-_NOISE_RE = re.compile(r"^(вот|перевод|итого|примечан|note|translation|here)", re.I)
 
 SENTRY_DSN = _clean_env("SENTRY_DSN")
 if SENTRY_DSN:
@@ -1592,40 +1588,6 @@ def cache_set(text, source, target, engine, translated, tone="neutral", glossary
         pass
 
 
-def _parse_numbered_lines(text: str, expected: int) -> Optional[List[str]]:
-    if not text:
-        return None
-    text = re.sub(r"```[a-zA-Z0-9_-]*", "", text).replace("```", "")
-    raw_lines = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
-    if not raw_lines:
-        return None
-    by_num: Dict[int, str] = {}
-    plain: List[str] = []
-    last_num = 0
-    started = False
-    for ln in raw_lines:
-        s = ln.strip()
-        s = re.sub(r"^\s*[\[\(](\d{1,4})[\]\)]\s*", r"\1. ", s)
-        m = _NUM_LINE_RE.match(s) or _NUM_LINE_RE2.match(s)
-        if m:
-            num = int(m.group(1))
-            body = m.group(2).strip()
-            if 1 <= num <= expected and num not in by_num and body:
-                by_num[num] = body
-                last_num = num
-                started = True
-                continue
-        if started and last_num and last_num in by_num:
-            if not _NOISE_RE.match(s.lower()):
-                by_num[last_num] = (by_num[last_num] + " " + s).strip()
-            continue
-        if not started:
-            plain.append(s)
-    if len(by_num) == expected and set(by_num) == set(range(1, expected + 1)):
-        return [by_num[i] for i in range(1, expected + 1)]
-    if not by_num and len(plain) == expected:
-        return plain
-    return None
 
 
 async def translate_yandexgpt(text: str, target_lang: str, glossary: Optional[Dict[str, str]] = None, tone: str = "neutral") -> str:
@@ -1740,7 +1702,7 @@ async def translate_yandexgpt_batch(texts: List[str], target_lang: str, context:
                     _yandex_fatal_until = 0.0
                     cleaned = [(tr or "").strip() for tr in out]
                     for orig, tr in zip(chunk, cleaned):
-                        if tr:
+                        if tr and tr.strip() != (orig or "").strip():
                             await acache_set(orig, "auto", target_lang, "yandexgpt", tr, tone, glossary)
                     return cleaned
             except asyncio.TimeoutError:
@@ -1843,7 +1805,7 @@ async def translate_gigachat_batch(texts: List[str], target_lang: str, context: 
                     _giga_consecutive_timeouts = 0
                     _polish_block_until = 0.0
                     for o, t in zip(_d_uniq, out):
-                        if t:
+                        if t and t.strip() != (o or "").strip():
                             await acache_set(o, "auto", target_lang, "gigachat", t, tone, glossary)
                     _d_tr = dict(enumerate(out))
                     return [(_d_cache.get(t) if _d_pos[i] == -2 else (t if _d_pos[i] in (-1, -3) else _d_tr.get(_d_pos[i], t))) for i, t in enumerate(texts)]
@@ -1963,15 +1925,6 @@ def calculate_cps(text: str, duration_ms: float) -> float:
     return len(text) / (duration_ms / 1000.0) if duration_ms > 0 else 0.0
 
 
-def detect_untranslated(text: str, target_lang: str) -> bool:
-    if not text.strip():
-        return False
-    cleaned = _UNTRANSLATED_WHITELIST_RE.sub("", text)
-    if target_lang == "ru":
-        return bool(re.search(r"[a-zA-Z]{6,}", cleaned))
-    if target_lang == "en":
-        return bool(re.search(r"[\u0400-\u04FF\u3040-\u30FF\uAC00-\uD7AF]{2,}", cleaned))
-    return bool(re.search(r"[\u0400-\u04FF\u3040-\u30FF\uAC00-\uD7AF]{3,}", cleaned))
 
 
 def detect_duplicates(rows: List[dict]) -> Dict[str, List[int]]:
@@ -2015,85 +1968,14 @@ def _mark_duplicates(rows: List[dict]) -> None:
         r["duplicate"] = idx in (s1 | s2 | s3)
 
 
-def _hard_wrap(text: str, max_chars: int, is_ass: bool = False) -> str:
-    visible = BRACE_RE.sub("", text)
-    if len(visible) <= max_chars:
-        return text
-    if " " in visible.strip() and not is_ass:
-        return text
-    sep = "\\N" if is_ass else "\n"
-    parts, cur, count, i = [], [], 0, 0
-    while i < len(text):
-        m = BRACE_RE.match(text, i)
-        if m:
-            cur.append(m.group(0))
-            i = m.end()
-            continue
-        ch = text[i]
-        cur.append(ch)
-        if not ch.isspace():
-            count += 1
-        if count >= max_chars:
-            parts.append("".join(cur))
-            cur, count = [], 0
-        i += 1
-    if cur:
-        parts.append("".join(cur))
-    return sep.join(p.strip() for p in parts if p.strip())
 
 
-def auto_wrap(text: str, max_chars: int = 42, is_ass: bool = False) -> str:
-    visible = BRACE_RE.sub("", text)
-    if len(visible) <= max_chars:
-        return text
-    words = visible.split()
-    if len(words) < 2:
-        return _hard_wrap(text, max_chars, is_ass)
-    best_split, best_diff = None, float("inf")
-    for i in range(1, len(words)):
-        p1, p2 = " ".join(words[:i]), " ".join(words[i:])
-        if len(p1) <= max_chars and len(p2) <= max_chars:
-            diff = abs(len(p1) - len(p2))
-            if diff < best_diff:
-                best_diff, best_split = diff, i
-    if not best_split:
-        return text
-    wc = 0
-    in_w = False
-    pos = 0
-    i = 0
-    while i < len(text):
-        m = BRACE_RE.match(text, i)
-        if m:
-            i = m.end()
-            continue
-        ch = text[i]
-        if ch in " \t":
-            if in_w:
-                wc += 1
-                in_w = False
-                if wc == best_split:
-                    pos = i
-                    break
-        else:
-            in_w = True
-        i += 1
-    if not pos:
-        return text
-    sep = "\\N" if is_ass else "\n"
-    return text[:pos] + sep + text[pos+1:].lstrip()
 
 
-def strip_ass_tags(t):
-    return ASS_TAG_RE.sub("", t)
 
 
-def count_ass_tags(t):
-    return len(ASS_TAG_RE.findall(t))
 
 
-def _strip_n(s):
-    return s.replace(r"\N", " ") if isinstance(s, str) else s
 
 
 def validate_ass_sections(text: str) -> List[str]:
@@ -2112,18 +1994,8 @@ def validate_ass_sections(text: str) -> List[str]:
     return issues
 
 
-def protect_tags(text):
-    tags = []
-    def repl(m):
-        tags.append(m.group(0))
-        return f"[[T{len(tags)-1}]]"
-    return BRACE_RE.sub(repl, text), tags
 
 
-def restore_tags(text, tags):
-    for i, tag in enumerate(tags):
-        text = text.replace(f"[[T{i}]]", tag)
-    return text
 
 
 def extract_speaker(text: str) -> Tuple[Optional[str], str]:
@@ -2262,66 +2134,14 @@ def compose_lrc(lines, bilingual=False):
     return "\n".join(out)
 
 
-def decode_bytes_detailed(raw: bytes) -> Tuple[str, str, bool]:
-    if raw.startswith(b"\xef\xbb\xbf"):
-        return raw.decode("utf-8-sig"), "utf-8-sig", False
-    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return raw.decode("utf-16"), "utf-16-bom", False
-    if len(raw) >= 4 and len(raw) % 2 == 0:
-        odd = sum(1 for i in range(1, len(raw), 2) if raw[i] == 0)
-        if odd > len(raw) // 4:
-            try:
-                return raw.decode("utf-16-le"), "utf-16-le", True
-            except UnicodeDecodeError:
-                pass
-        even = sum(1 for i in range(0, len(raw), 2) if raw[i] == 0)
-        if even > len(raw) // 4:
-            try:
-                return raw.decode("utf-16-be"), "utf-16-be", True
-            except UnicodeDecodeError:
-                pass
-    for enc in ("utf-8", "cp1251"):
-        try:
-            return raw.decode(enc), enc, enc != "utf-8"
-        except UnicodeDecodeError:
-            continue
-    raise ValueError("Не удалось определить кодировку")
 
 
-def decode_bytes(raw):
-    return decode_bytes_detailed(raw)[0]
 
 
-def normalize_srt_timestamps(text: str) -> str:
-    return _SRT_TS_DOT_RE.sub(r"\1,\2", text)
 
 
-def sanitize_filename(name):
-    name = os.path.basename(name or "").strip()
-    name = "".join(ch for ch in name if unicodedata.category(ch)[0] != "C")
-    name = unicodedata.normalize("NFKC", name).lstrip("/\\.")
-    name = name.replace("/", "_").replace("\\", "_").replace(":", "_").replace("..", "_")
-    name = re.sub(r"[^\w\-.]", "_", name, flags=re.UNICODE)
-    if not name or name in (".", "..") or not name.strip("._ "):
-        return "file"
-    if len(name) > 120:
-        base, _, ext = name.rpartition(".")
-        name = f"{base[:120-len(ext)-1]}.{ext}" if ext else name[:120]
-    return name
 
 
-def unique_name(name, used):
-    if name not in used:
-        used.add(name)
-        return name
-    base, ext = name.rsplit(".", 1) if "." in name else (name, "")
-    i = 1
-    while True:
-        cand = f"{base}_{i}.{ext}" if ext else f"{base}_{i}"
-        if cand not in used:
-            used.add(cand)
-            return cand
-        i += 1
 
 
 def check_line(text, max_chars, is_lrc=False):
@@ -2652,6 +2472,12 @@ def retime_events(events: list) -> Tuple[int, Dict[int, Tuple[float, float]]]:
     return retimed, info
 
 
+def _latin_ratio(s: str) -> float:
+    _letters = [c for c in (s or "") if c.isalpha()]
+    if not _letters:
+        return 0.0
+    return sum(1 for c in _letters if "a" <= c.lower() <= "z") / len(_letters)
+
 async def translate_parsed(parsed, ext, target_lang, output_format, task, offset, grand_total, bilingual, glossary):
     engine = task.engine
     max_chars = _max_chars_for(ext, target_lang)
@@ -2669,12 +2495,35 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
         elif engine == "gigachat":
             res = await translate_gigachat_batch(chunk_originals, target_lang, None, glossary, tone=task.tone)
         else:
-            base = await translate_yandexgpt_batch(chunk_originals, target_lang, None, glossary, tone=task.tone)
-            if _polish_available():
-                res = await translate_gigachat_polish_batch(chunk_originals, base, target_lang, glossary, tone=task.tone)
+            base = list(await translate_yandexgpt_batch(chunk_originals, target_lang, None, glossary, tone=task.tone))
+            _bad = [i for i, (o, b) in enumerate(zip(chunk_originals, base))
+                    if (o or "").strip() and (b or "").strip() == (o or "").strip()]
+            if _bad:
+                log.warning("Hybrid: %d строк вернулись без перевода — повтор запроса", len(_bad))
+                _retry = await translate_yandexgpt_batch([chunk_originals[i] for i in _bad], target_lang, None, glossary, tone=task.tone)
+                for _j, _i in enumerate(_bad):
+                    _cand = (_retry[_j] or "").strip()
+                    if _cand and _cand != (chunk_originals[_i] or "").strip():
+                        base[_i] = _retry[_j]
+                _bad = [i for i in _bad if (base[i] or "").strip() == (chunk_originals[i] or "").strip()]
+            _todo = [i for i in range(len(base)) if (base[i] or "").strip() != (chunk_originals[i] or "").strip()]
+            if _polish_available() and _todo:
+                res = list(base)
+                _sub = await translate_gigachat_polish_batch([chunk_originals[i] for i in _todo], [base[i] for i in _todo], target_lang, glossary, tone=task.tone)
+                for _j, _i in enumerate(_todo):
+                    _cand = (_sub[_j] or "").strip()
+                    if not _cand:
+                        continue
+                    if _cand == (chunk_originals[_i] or "").strip():
+                        continue
+                    if _latin_ratio(_cand) > _latin_ratio(base[_i]) + 0.2:
+                        continue
+                    res[_i] = _sub[_j]
             else:
                 _log_polish_skip()
                 res = base
+            if len(_todo) < len(base):
+                log.warning("Гибрид: %d строк без перевода — полировка их пропустила", len(base) - len(_todo))
         for u, tr in zip(uid_list, res):
             uid_to_tr[u] = tr
 
