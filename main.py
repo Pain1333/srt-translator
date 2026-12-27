@@ -240,6 +240,9 @@ SBER_API_BASE = _clean_env("SBER_API_BASE", "https://api.giga.chat/v1").rstrip("
 SBER_SCOPE = _clean_env("SBER_SCOPE", "GIGACHAT_API_PERS")
 SBER_MODEL = _clean_env("SBER_MODEL", "GigaChat")
 SBER_TOKEN_TTL_SEC = max(120, int(_clean_env("SBER_TOKEN_TTL_SEC", "1500")))
+SBER_MIN_INTERVAL = max(0.0, float(_clean_env("SBER_MIN_INTERVAL", "0.4")))
+SBER_429_RETRIES = max(0, int(_clean_env("SBER_429_RETRIES", "3")))
+SBER_429_WAIT = max(0.5, float(_clean_env("SBER_429_WAIT", "2.0")))
 # === SSL для GigaChat (Сбер): цепочка подписана Russian Trusted Root CA (Минцифры) ===
 SBER_SSL_VERIFY = (_clean_env("SBER_SSL_VERIFY", "auto") or "auto").strip().lower()
 _SBER_CA_URLS = (
@@ -343,9 +346,9 @@ def _giga_extra_body() -> dict:
         body["reasoning"] = {"enabled": False}
     return body
 GIGACHAT_TIMEOUT = max(5, int(_clean_env("GIGACHAT_TIMEOUT", "60")))
-GIGACHAT_POLISH_TIMEOUT = max(5, int(_clean_env("GIGACHAT_POLISH_TIMEOUT", "20")))
+GIGACHAT_POLISH_TIMEOUT = max(5, int(_clean_env("GIGACHAT_POLISH_TIMEOUT", "60")))
 GIGACHAT_MAX_TOKENS = max(400, int(_clean_env("GIGACHAT_MAX_TOKENS", "2500")))
-POLISH_BACKOFF_SEC = max(30, int(_clean_env("POLISH_BACKOFF_SEC", "300")))
+POLISH_BACKOFF_SEC = max(30, int(_clean_env("POLISH_BACKOFF_SEC", "60")))
 GIGACHAT_PROBE_TIMEOUT = max(5, int(_clean_env("GIGACHAT_PROBE_TIMEOUT", "25")))
 GIGACHAT_PING_TIMEOUT    = max(3,   int(_clean_env("GIGACHAT_PING_TIMEOUT",    "45")))
 GIGACHAT_FATAL_BLOCK_SEC = max(300, int(_clean_env("GIGACHAT_FATAL_BLOCK_SEC", "21600")))
@@ -397,6 +400,37 @@ async def _sber_get_token(force: bool = False) -> str:
         return _tok
 
 
+_sber_http = None
+_sber_http_lock = asyncio.Lock()
+_sber_throttle_lock = asyncio.Lock()
+_sber_last_req = 0.0
+
+
+async def _sber_http_client():
+    """Один общий AsyncClient для Сбера: без нового TLS-рукопожатия на каждый батч."""
+    global _sber_http
+    if _sber_http is None or _sber_http.is_closed:
+        async with _sber_http_lock:
+            if _sber_http is None or _sber_http.is_closed:
+                _sber_http = httpx.AsyncClient(
+                    timeout=httpx.Timeout(float(GIGACHAT_TIMEOUT) + 10.0, connect=15.0),
+                    verify=await _sber_verify_async(),
+                )
+    return _sber_http
+
+
+async def _sber_throttle() -> None:
+    """Пауза SBER_MIN_INTERVAL между запросами — чтобы не получать 429 от Сбера."""
+    global _sber_last_req
+    if SBER_MIN_INTERVAL <= 0:
+        return
+    async with _sber_throttle_lock:
+        wait = SBER_MIN_INTERVAL - (time.time() - _sber_last_req)
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _sber_last_req = time.time()
+
+
 class _SberCompletions:
     async def create(self, *, model=None, messages=None, temperature=None, max_tokens=None, timeout=None, extra_body=None, **kwargs):
         _use_model = model or SBER_MODEL
@@ -404,17 +438,32 @@ class _SberCompletions:
         if temperature is not None: _payload["temperature"] = temperature
         if max_tokens is not None: _payload["max_tokens"] = max_tokens
         _to = float(timeout or GIGACHAT_TIMEOUT)
-        _tok = await _sber_get_token()
-        _hdr = {"Authorization": f"Bearer {_tok}", "Accept": "application/json"}
-        try:
-            async with httpx.AsyncClient(timeout=_to, verify=await _sber_verify_async()) as _cl:
-                _r = await _cl.post(f"{SBER_API_BASE}/chat/completions", headers=_hdr, json=_payload)
+        _cl = await _sber_http_client()
+        _r = None
+        for _att in range(SBER_429_RETRIES + 1):
+            await _sber_throttle()
+            _tok = await _sber_get_token()
+            _hdr = {"Authorization": f"Bearer {_tok}", "Accept": "application/json"}
+            try:
+                _r = await _cl.post(f"{SBER_API_BASE}/chat/completions", headers=_hdr, json=_payload, timeout=_to)
                 if _r.status_code == 401:
                     _tok = await _sber_get_token(force=True)
                     _hdr["Authorization"] = f"Bearer {_tok}"
-                    _r = await _cl.post(f"{SBER_API_BASE}/chat/completions", headers=_hdr, json=_payload)
-        except httpx.TimeoutException as e:
-            raise asyncio.TimeoutError(f"GigaChat sber timeout {_to}s") from e
+                    _r = await _cl.post(f"{SBER_API_BASE}/chat/completions", headers=_hdr, json=_payload, timeout=_to)
+            except httpx.TimeoutException as e:
+                raise asyncio.TimeoutError(f"GigaChat sber timeout {_to}s") from e
+            if _r.status_code == 429 and _att < SBER_429_RETRIES:
+                _ra = _r.headers.get("Retry-After") or ""
+                try:
+                    _wait = min(30.0, max(0.5, float(_ra)))
+                except Exception:
+                    _wait = SBER_429_WAIT * (_att + 1)
+                log.warning("GigaChat sber 429 — пауза %.1f с, попытка %d/%d", _wait, _att + 1, SBER_429_RETRIES)
+                await asyncio.sleep(_wait)
+                continue
+            break
+        if _r is None:
+            raise RuntimeError("GigaChat sber: нет ответа")
         if _r.status_code >= 400:
             log.warning("GigaChat sber HTTP %s: model=%r payload_keys=%s body=%r", _r.status_code, _use_model, sorted(_payload.keys()), _r.text[:500])
             raise _SberHTTPError(_r.status_code, _r.text)
@@ -495,6 +544,17 @@ def _mark_polish_dead(reason: str, block_sec: int = POLISH_BACKOFF_SEC) -> None:
     global _polish_block_until
     _polish_block_until = time.time() + block_sec
     log.warning("GigaChat polish off %d s: %s", block_sec, reason)
+
+
+_last_polish_skip_log = 0.0
+
+
+def _log_polish_skip() -> None:
+    global _last_polish_skip_log
+    now = time.time()
+    if now - _last_polish_skip_log > 60:
+        _last_polish_skip_log = now
+        log.warning("Гибрид: полировка сейчас недоступна — батч переведён только YandexGPT")
 
 
 def _polish_available() -> bool:
@@ -929,6 +989,9 @@ async def lifespan(app: FastAPI):
         if _SHARED_HTTP_CLIENT:
             with contextlib.suppress(Exception):
                 await _SHARED_HTTP_CLIENT.aclose()
+        if _sber_http is not None and not _sber_http.is_closed:
+            with contextlib.suppress(Exception):
+                await _sber_http.aclose()
 
 
 app = FastAPI(title="Subtitle Translator", lifespan=lifespan)
@@ -1799,6 +1862,9 @@ async def translate_gigachat_batch(texts: List[str], target_lang: str, context: 
                 if status in (401, 402, 403, 404):
                     _mark_gigachat_dead(f"HTTP {status}", 3600)
                     break
+                if status == 429:
+                    log.warning("GigaChat: 429 после повторов — батч без отключения движка")
+                    break
                 _breaker_gigachat.record_failure()
                 log.warning("GigaChat fail: %s", e)
         if attempt < retries:
@@ -1809,7 +1875,7 @@ async def translate_gigachat_batch(texts: List[str], target_lang: str, context: 
     return [_d_cache.get(t, t) for t in texts]
 
 
-async def translate_gigachat_polish_batch(originals: List[str], base_translations: List[str], target_lang: str, glossary: Optional[Dict[str, str]] = None, retries: int = 0, tone: str = "neutral") -> List[str]:
+async def translate_gigachat_polish_batch(originals: List[str], base_translations: List[str], target_lang: str, glossary: Optional[Dict[str, str]] = None, retries: int = 1, tone: str = "neutral") -> List[str]:
     global _giga_consecutive_timeouts
     if not cloudru_client or not base_translations or not _polish_available():
         return base_translations
@@ -1824,7 +1890,7 @@ async def translate_gigachat_polish_batch(originals: List[str], base_translation
             break
         async with _giga_sem:
             try:
-                resp = await asyncio.wait_for(_giga_request(messages=[{"role": "system", "content": "Ты редактор субтитров."}, {"role": "user", "content": prompt}], max_tokens=_giga_max_tokens(len(base_translations)), temperature=0.3, timeout=float(GIGACHAT_POLISH_TIMEOUT)), timeout=float(GIGACHAT_POLISH_TIMEOUT))
+                resp = await asyncio.wait_for(_giga_request(messages=[{"role": "system", "content": "Ты редактор субтитров."}, {"role": "user", "content": prompt}], max_tokens=min(GIGACHAT_MAX_TOKENS, max(600, len(base_translations) * 60)), temperature=0.3, timeout=float(GIGACHAT_POLISH_TIMEOUT)), timeout=float(GIGACHAT_POLISH_TIMEOUT))
                 out = _parse_numbered_lines(resp.choices[0].message.content or "", len(base_translations))
                 if out is not None:
                     _breaker_hybrid.record_success()
@@ -1843,10 +1909,17 @@ async def translate_gigachat_polish_batch(originals: List[str], base_translation
                 if status in (401, 402, 403, 404):
                     _mark_gigachat_dead(f"polish HTTP {status}", 3600)
                     break
+                if status == 429:
+                    log.warning("Hybrid polish: 429 от Сбера — повтор через %.1f с", SBER_429_WAIT * (attempt + 1))
+                    if attempt < retries:
+                        await asyncio.sleep(SBER_429_WAIT * (attempt + 1))
+                        continue
+                    break
                 _breaker_hybrid.record_failure()
                 log.warning("Hybrid polish fail: %s", e)
         if attempt < retries:
             await asyncio.sleep(0.5)
+    log.warning("Hybrid polish: не удалось — возвращён перевод YandexGPT (%d строк)", len(base_translations))
     return base_translations
 
 
@@ -2600,6 +2673,7 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
             if _polish_available():
                 res = await translate_gigachat_polish_batch(chunk_originals, base, target_lang, glossary, tone=task.tone)
             else:
+                _log_polish_skip()
                 res = base
         for u, tr in zip(uid_list, res):
             uid_to_tr[u] = tr
