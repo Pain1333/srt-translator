@@ -14,6 +14,15 @@ DEFAULT_LANG = (os.getenv("TELEGRAM_DEFAULT_LANG", "ru") or "ru").strip() or "ru
 MAX_MB = max(1, int(os.getenv("TELEGRAM_MAX_FILE_MB", "20") or 20))
 SUPPORTED = (".srt", ".ass", ".ssa", ".vtt", ".sub", ".lrc")
 
+DEFAULT_ENGINE = (os.getenv("TELEGRAM_DEFAULT_ENGINE", "yandexgpt") or "yandexgpt").strip()
+ENGINES = {"yandexgpt": "🎯 YandexGPT", "gigachat": "🧠 GigaChat", "hybrid": "⚡ Гибрид"}
+_engine: dict = {}
+
+
+def _cur_engine(chat_id: int) -> str:
+    code = _engine.get(chat_id, DEFAULT_ENGINE)
+    return code if code in ENGINES else "yandexgpt"
+
 _http: Optional[httpx.AsyncClient] = None
 _lang: dict = {}
 _locks: dict = {}
@@ -100,7 +109,8 @@ def btn(text: str, data: str) -> dict:
 def main_kb() -> dict:
     return kb([
         [btn("🌍 Язык", "screen:lang"), btn("📊 Статистика", "screen:stats")],
-        [btn("🔑 Код доступа", "screen:code"), btn("❓ Помощь", "screen:help")],
+        [btn("🧠 Движок", "screen:engine"), btn("🔑 Код доступа", "screen:code")],
+        [btn("❓ Помощь", "screen:help")],
     ])
 
 
@@ -114,6 +124,16 @@ def lang_kb(chat_id: int) -> dict:
             row = []
     if row:
         rows.append(row)
+    rows.append([btn("⬅️ Назад", "screen:menu")])
+    return kb(rows)
+
+
+def engine_kb(chat_id: int) -> dict:
+    cur = _cur_engine(chat_id)
+    rows = []
+    for code, label in ENGINES.items():
+        mark = "✅ " if code == cur else ""
+        rows.append([btn(mark + label, "engine:" + code)])
     rows.append([btn("⬅️ Назад", "screen:menu")])
     return kb(rows)
 
@@ -235,6 +255,15 @@ async def screen(chat_id: int, mid: Optional[int], name: str) -> None:
         except Exception:
             sub = "—"
         await edit(chat_id, mid, body.format(_cur(chat_id), sub, await trials_text(sid), MAX_MB), main_kb())
+    elif name == "engine":
+        body = (
+            "<b>🧠 Движок перевода</b>\n"
+            "Текущий: <b>{}</b>\n\n"
+            "🎯 YandexGPT — быстро\n"
+            "🧠 GigaChat — качество\n"
+            "⚡ Гибрид — YandexGPT + редактура GigaChat (медленнее)"
+        )
+        await edit(chat_id, mid, body.format(_esc(ENGINES.get(_cur_engine(chat_id), "yandexgpt"))), engine_kb(chat_id))
     elif name == "code":
         await edit(chat_id, mid, await code_text(chat_id), main_kb())
     elif name == "pay":
@@ -266,6 +295,8 @@ async def handle_command(chat_id: int, text: str) -> None:
         await screen(chat_id, None, "lang")
     elif cmd == "stats":
         await screen(chat_id, None, "stats")
+    elif cmd == "engine":
+        await screen(chat_id, None, "engine")
     elif cmd == "code":
         await handle_code(chat_id, text)
     elif cmd == "pay":
@@ -285,6 +316,11 @@ async def handle_callback(cq: dict) -> None:
             if code in _langs():
                 _lang[chat_id] = code
             await edit(chat_id, mid, await menu_text(chat_id), main_kb())
+        elif data.startswith("engine:"):
+            code = data[7:]
+            if code in ENGINES:
+                _engine[chat_id] = code
+                await edit(chat_id, mid, "Движок: <b>" + _esc(ENGINES[code]) + "</b>", main_kb())
         elif data.startswith("screen:"):
             await screen(chat_id, mid, data[7:])
     try:
@@ -331,8 +367,15 @@ async def handle_document(chat_id: int, doc: dict) -> None:
         try:
             raw = await download(doc.get("file_id"))
             out_ext, parsed, n, _ = await asyncio.to_thread(m.parse_file_to_events, raw, name)
-            task = m.Task(sid=sid)
+            task = m.Task(sid=sid, engine=_cur_engine(chat_id))
             out_text, rows, _ = await m.translate_parsed(parsed, out_ext, lang, "original", task, 0, n, False, None)
+            _lat = sum(1 for c in out_text if "a" <= c.lower() <= "z")
+            _alp = sum(1 for c in out_text if c.isalpha())
+            if _alp and _lat / _alp > 0.45 and lang == "ru":
+                if consumed:
+                    await asyncio.to_thread(m._refund_trial_both, sid, "", "")
+                await send(chat_id, "⚠️ Текст остался на английском — похоже, в кэше плохие записи. Попытка не списана, попробуйте после чистки кэша.", main_kb())
+                return
             fb = sum(1 for r in rows if r.get("fallback"))
             if rows and fb >= 0.9 * len(rows):
                 if consumed:
@@ -361,6 +404,7 @@ async def handle_update(u: dict) -> None:
     if not isinstance(chat_id, int):
         return
     text = (msg.get("text") or "").strip()
+    log.info("update: chat=%s document=%s text=%r", chat_id, bool(msg.get("document")), text[:60])
     if msg.get("document"):
         await handle_document(chat_id, msg["document"])
     elif text.startswith("/"):
@@ -374,11 +418,12 @@ async def set_my_commands() -> None:
         await _call("setMyCommands", {"commands": [
             {"command": "start", "description": "🏠 Главное меню"},
             {"command": "lang", "description": "🌍 Язык перевода"},
+            {"command": "engine", "description": "🧠 Движок перевода"},
             {"command": "stats", "description": "📊 Статистика"},
             {"command": "code", "description": "🔑 Код доступа"},
             {"command": "help", "description": "❓ Помощь"},
         ]})
-        log.info("setMyCommands: 5 команд")
+        log.info("setMyCommands: 6 команд")
     except Exception as e:
         log.warning("setMyCommands: %s", e)
 
@@ -410,7 +455,12 @@ async def bot_loop() -> None:
                         log.exception("update: %s", e)
             except Exception as e:
                 errors += 1
-                log.warning("getUpdates: %s", e)
+                _txt = str(e)
+                if "409" in _txt:
+                    log.error("getUpdates 409 — работает второй поллер: %s", _txt)
+                    await asyncio.sleep(5)
+                    continue
+                log.warning("getUpdates: %s", _txt)
                 await asyncio.sleep(min(30, 2 ** errors))
     finally:
         log.info("Telegram bot остановлен")

@@ -142,9 +142,15 @@ def _hard_wrap(text: str, max_chars: int, is_ass: bool = False) -> str:
 def detect_untranslated(text: str, target_lang: str) -> bool:
     if not text.strip():
         return False
-    cleaned = _UNTRANSLATED_WHITELIST_RE.sub("", text)
+    # скобки с латинским оригиналом (Связи (Connections)) — не признак непереведённого
+    _t = re.sub(r"\([^()]*[A-Za-z][^()]*\)", " ", text)
+    cleaned = _UNTRANSLATED_WHITELIST_RE.sub("", _t)
     if target_lang == "ru":
-        return bool(re.search(r"[a-zA-Z]{6,}", cleaned))
+        _letters = [c for c in cleaned if c.isalpha()]
+        if not _letters:
+            return False
+        _latin = sum(1 for c in _letters if "a" <= c.lower() <= "z")
+        return (_latin / len(_letters)) > 0.5
     if target_lang == "en":
         return bool(re.search(r"[\u0400-\u04FF\u3040-\u30FF\uAC00-\uD7AF]{2,}", cleaned))
     return bool(re.search(r"[\u0400-\u04FF\u3040-\u30FF\uAC00-\uD7AF]{3,}", cleaned))
@@ -208,3 +214,7 @@ def decode_bytes(raw):
 
 def _strip_n(s):
     return s.replace(r"\N", " ") if isinstance(s, str) else s
+
+
+def calculate_cps(text: str, duration_ms: float) -> float:
+    return len(text) / (duration_ms / 1000.0) if duration_ms > 0 else 0.0
