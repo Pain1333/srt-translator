@@ -51,6 +51,62 @@ def redeem_code_atomic(code: str, sid: str, days: int):
     return _redeem_atomic_fs(code, sid, days)
 
 
+# --- reviews (database.py без таблицы reviews не должен ронять импорт) -----
+try:
+    from database import (
+        add_review as _add_review_fs,
+        get_review_for_task as _review_for_task_fs,
+        review_stats as _review_stats_fs,
+        list_reviews as _list_reviews_fs,
+    )
+    _REVIEWS_DB_OK = True
+except Exception:
+    _add_review_fs = None
+    _review_for_task_fs = None
+    _review_stats_fs = None
+    _list_reviews_fs = None
+    _REVIEWS_DB_OK = False
+
+REVIEWS_ENABLED = _REVIEWS_DB_OK
+
+
+def _review_add(task_id: str, sid: str, rating: int, text: str, engine: str, target_lang: str, rows: int) -> dict:
+    if not _REVIEWS_DB_OK or _add_review_fs is None:
+        return {"ok": False, "reason": "disabled"}
+    try:
+        return _add_review_fs(task_id, sid, rating, text, engine, target_lang, rows)
+    except Exception as e:
+        log.warning("review add: %s", e)
+        return {"ok": False, "reason": "db"}
+
+
+def _review_stats(by_engine: bool = False) -> dict:
+    if not _REVIEWS_DB_OK or _review_stats_fs is None:
+        return {"count": 0, "avg": 0.0, "dist": {}, "engines": []}
+    try:
+        return _review_stats_fs(by_engine=by_engine)
+    except Exception:
+        return {"count": 0, "avg": 0.0, "dist": {}, "engines": []}
+
+
+def _review_list(limit: int = 50, offset: int = 0) -> list:
+    if not _REVIEWS_DB_OK or _list_reviews_fs is None:
+        return []
+    try:
+        return _list_reviews_fs(limit=limit, offset=offset)
+    except Exception:
+        return []
+
+
+def _review_for_task(task_id: str):
+    if not _REVIEWS_DB_OK or _review_for_task_fs is None:
+        return None
+    try:
+        return _review_for_task_fs(task_id)
+    except Exception:
+        return None
+
+
 try:
     from database import (
         create_access_code as _create_code_fs,
@@ -3506,6 +3562,137 @@ async def index(request: Request, response: Response, sid: Optional[str] = Cooki
     except Exception as e:
         log.warning("index nav inject: %s", e)
     return resp
+
+
+@app.post("/review")
+@limiter.limit("10/minute")
+async def submit_review(request: Request, response: Response, task_id: str = Form(""), rating: int = Form(0), comment: str = Form(""), sid: Optional[str] = Cookie(None)):
+    sid = ensure_sid(response, sid)
+    if not REVIEWS_ENABLED:
+        raise HTTPException(503, detail={"message": "Отзывы пока недоступны", "action": "wait"})
+    task = TASKS.get(str(task_id or ""))
+    if not task or task.sid != sid:
+        raise HTTPException(400, detail={"message": "Отзыв можно оставить только к своему завершённому переводу", "action": "reload"})
+    if task.status != "done":
+        raise HTTPException(400, detail={"message": "Перевод ещё не готов", "action": "wait"})
+    res = await asyncio.to_thread(
+        _review_add, str(task_id), sid, int(rating or 0), comment or "",
+        getattr(task, "engine", ""), getattr(task, "target_lang", ""), len(task.structured or []),
+    )
+    if not res.get("ok"):
+        _msg = {
+            "rating": "Оценка — от 1 до 5 звёзд",
+            "task": "Нет задачи",
+            "disabled": "Отзывы недоступны",
+            "db": "Ошибка базы, попробуйте позже",
+        }.get(res.get("reason"), "Не удалось сохранить отзыв")
+        raise HTTPException(400, detail={"message": _msg, "action": "review"})
+    log.info("review: task=%s rating=%s published=%s", str(task_id)[:8], res.get("rating"), res.get("published"))
+    return res
+
+
+def _stars_html(rating) -> str:
+    try:
+        r = int(rating)
+    except Exception:
+        r = 0
+    r = max(0, min(5, r))
+    return "★" * r + "☆" * (5 - r)
+
+
+@app.get("/reviews.json", include_in_schema=False)
+async def reviews_json(limit: int = 30, offset: int = 0):
+    st = await asyncio.to_thread(_review_stats, True)
+    items = await asyncio.to_thread(_review_list, limit, offset)
+    return {
+        "enabled": REVIEWS_ENABLED,
+        "count": st.get("count", 0),
+        "avg": st.get("avg", 0.0),
+        "dist": st.get("dist", {}),
+        "by_engine": st.get("engines", []),
+        "items": [
+            {
+                "rating": int(it.get("rating") or 0),
+                "text": it.get("text") or "",
+                "engine": it.get("engine") or "",
+                "target_lang": it.get("target_lang") or "",
+                "rows": int(it.get("rows") or 0),
+                "created_at": str(it.get("created_at") or "")[:16],
+            }
+            for it in items
+        ],
+    }
+
+
+@app.get("/reviews", response_class=HTMLResponse, include_in_schema=False)
+async def reviews_page(request: Request, limit: int = 50, offset: int = 0):
+    st = await asyncio.to_thread(_review_stats, True)
+    items = await asyncio.to_thread(_review_list, limit, offset)
+    count = int(st.get("count", 0) or 0)
+    avg = float(st.get("avg", 0.0) or 0.0)
+    cards = []
+    for it in items:
+        r = int(it.get("rating") or 0)
+        txt = html_escape(str(it.get("text") or ""))
+        if not txt.strip():
+            txt = "<span style=\"color:#94a3b8\">без комментария</span>"
+        meta = " · ".join(x for x in [
+            str(it.get("engine") or ""),
+            str(it.get("target_lang") or ""),
+            (f"{int(it.get('rows') or 0)} строк" if it.get("rows") else ""),
+            str(it.get("created_at") or "")[:10],
+        ] if x)
+        cards.append(
+            "<div class='rv-card'>"
+            f"<div class='rv-stars'>{_stars_html(r)}</div>"
+            f"<div class='rv-text'>{txt}</div>"
+            f"<div class='rv-meta'>{html_escape(meta)}</div>"
+            "</div>"
+        )
+    engines = st.get("engines") or []
+    eng_html = ""
+    if engines:
+        eng_html = "<div class='rv-engines'>" + " · ".join(
+            f"{html_escape(str(e.get('engine')))}: <b>{e.get('avg')}</b> ({int(e.get('count') or 0)})"
+            for e in engines
+        ) + "</div>"
+    if count > 0:
+        summary = (
+            f"<div class='rv-summary'><span class='rv-big'>{avg:.1f}</span> "
+            f"<span class='rv-stars'>{_stars_html(int(round(avg)))}</span>"
+            f"<span class='rv-cnt'>из 5 · {count} отзывов</span></div>"
+        )
+    else:
+        summary = "<div class='rv-summary'><span class='rv-cnt'>Пока нет отзывов — оставьте первый после перевода.</span></div>"
+    ld = ""
+    if count >= 5:
+        ld = "<script type=\"application/ld+json\">" + json.dumps({
+            "@context": "https://schema.org",
+            "@type": "Product",
+            "name": "Перевод субтитров Yessnap",
+            "aggregateRating": {"@type": "AggregateRating", "ratingValue": round(avg, 1), "reviewCount": count},
+        }, ensure_ascii=False) + "</script>"
+    body = (
+        "<!DOCTYPE html><html lang=\"ru\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        "<title>Отзывы о переводе субтитров</title>"
+        "<style>body{font-family:-apple-system,sans-serif;background:#f5f7fb;color:#1b2430;margin:0;padding:16px}"
+        ".wrap{max-width:760px;margin:0 auto}h1{font-size:22px;margin:0 0 12px}"
+        ".rv-summary{background:#fff;border:1px solid #e3e8ef;border-radius:14px;padding:16px;margin-bottom:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}"
+        ".rv-big{font-size:34px;font-weight:800}.rv-stars{color:#f59e0b;font-size:18px;letter-spacing:1px}"
+        ".rv-cnt{color:#6b7785;font-size:13px}.rv-engines{color:#6b7785;font-size:12px;margin-bottom:12px}"
+        ".rv-card{background:#fff;border:1px solid #e3e8ef;border-radius:14px;padding:14px;margin-bottom:10px}"
+        ".rv-text{font-size:15px;line-height:1.5;margin:6px 0;white-space:pre-wrap;word-break:break-word}"
+        ".rv-meta{color:#6b7785;font-size:12px}.rv-empty{background:#fff;border:1px dashed #cbd5e1;border-radius:14px;padding:18px;color:#6b7785}"
+        "a.back{display:inline-block;margin-top:16px;color:#2563eb;text-decoration:none;font-weight:600}</style>"
+        "</head><body><div class=\"wrap\">"
+        "<h1>Отзывы о переводе субтитров</h1>"
+        + summary + eng_html
+        + ("".join(cards) if cards else "<div class='rv-empty'>Отзывов пока нет.</div>")
+        + "<a class=\"back\" href=\"/\">← На главную</a>"
+        + "</div>" + ld + "</body></html>"
+    )
+    return HTMLResponse(body)
 
 
 @app.get("/my", response_class=HTMLResponse, include_in_schema=False)
