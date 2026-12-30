@@ -165,6 +165,7 @@
   {% else %}
     <div style="font-size:12px;color:var(--muted)">Онлайн-оплата временно недоступна.</div>
   {% endif %}
+  <p id="reviewsLine" style="display:none;margin-top:10px;font-size:13px;text-align:center;color:var(--muted)"></p>
 </div>
 
 <div id="historyCard" class="card" style="display:none">
@@ -318,6 +319,7 @@
     <button type="button" id="redoBtn" class="qc-btn" disabled>↷ Повторить</button>
     <button type="button" id="nextProblemBtn" class="qc-btn">⚠ Следующая проблема</button>
     <button type="button" id="qcHtmlBtn" class="qc-btn">📊 QC в браузере</button>
+    <button type="button" id="qcTxtBtn" class="qc-btn">📄 QC отчёт (.txt)</button>
     <button type="button" id="editLogBtn" class="qc-btn">📝 Журнал правок</button>
     <button type="button" id="downloadOriginalBtn" class="qc-btn" style="display:none">📥 Скачать исходник</button>
   </div>
@@ -348,6 +350,17 @@
     <button type="button" id="downloadWithEdits" class="btn-primary">Скачать с правками</button>
   </div>
 
+  <div id="reviewBox" style="margin-top:14px;border:1px solid var(--border);border-radius:12px;padding:12px">
+    <div style="font-size:13px;font-weight:700;margin-bottom:8px">Оцените перевод</div>
+    <div id="reviewStars" style="display:flex;gap:6px;margin-bottom:8px"></div>
+    <textarea id="reviewText" rows="2" maxlength="500" placeholder="Что понравилось или что стоит улучшить? (необязательно)" style="width:100%;padding:10px;border:1px solid var(--border);border-radius:10px;background:var(--bg);color:var(--text);font-family:inherit;font-size:15px"></textarea>
+    <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
+      <button type="button" id="reviewSend" class="btn-primary" style="width:auto;margin:0;padding:8px 14px;font-size:13px">Отправить отзыв</button>
+      <span id="reviewMsg" style="font-size:12px;color:var(--muted)"></span>
+    </div>
+  </div>
+
+
   <div style="margin-top:12px;display:flex;gap:10px;align-items:center;font-size:13px;flex-wrap:wrap">
     <label for="timeShift" style="font-weight:500">Сдвиг таймингов:</label>
     <input type="number" id="timeShift" value="0" step="100" min="-60000" max="60000" style="width:120px;padding:8px 10px;font-size:16px">
@@ -358,7 +371,7 @@
 
 {% block scripts %}
 <script>
-  const MAX_FILES = {{ max_files }};
+  const MAX_FILES = {{ max_files|default(5) }};
   const MAX_SIZE = 5 * 1024 * 1024;
   const ALLOWED = /\.(srt|ass|ssa|vtt|sub|lrc)$/i;
   const HISTORY_KEY = 'subtitle_task_history_v1';
@@ -375,6 +388,7 @@
   const downloadAsIs = $('downloadAsIs'), downloadWithEdits = $('downloadWithEdits');
   const undoBtn = $('undoBtn'), redoBtn = $('redoBtn'), nextProblemBtn = $('nextProblemBtn');
   const qcHtmlBtn = $('qcHtmlBtn'), downloadOriginalBtn = $('downloadOriginalBtn');
+  const qcTxtBtn = $('qcTxtBtn');
   const playerCard = $('playerPreviewCard'), previewVideo = $('previewVideo');
   const previewVideoFile = $('previewVideoFile'), previewVideoHint = $('previewVideoHint'), previewVideoClear = $('previewVideoClear');
   let previewVideoUrl = null, previewTrackUrl = null, previewTrackTimer = null;
@@ -1347,6 +1361,68 @@
     if (!currentTaskId) return;
     window.open(`/qc-report/${currentTaskId}?fmt=html`, '_blank');
   });
+
+  if (qcTxtBtn) qcTxtBtn.addEventListener('click', () => {
+    if (!currentTaskId) { setStatus('Сначала переведите файл', 'error'); return; }
+    window.open(`/qc-report/${currentTaskId}?fmt=txt`, '_blank');
+  });
+
+  /* ── Отзывы ───────────────────────────────────────── */
+  let reviewRating = 0;
+  const reviewStars = $('reviewStars'), reviewText = $('reviewText'), reviewSend = $('reviewSend'), reviewMsg = $('reviewMsg');
+  function renderStars() {
+    if (!reviewStars) return;
+    reviewStars.innerHTML = '';
+    for (let i = 1; i <= 5; i++) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('aria-label', 'Оценка ' + i);
+      b.style.cssText = 'background:none;border:none;cursor:pointer;font-size:26px;line-height:1;padding:0;color:' + (i <= reviewRating ? '#f59e0b' : '#cbd5e1');
+      b.textContent = i <= reviewRating ? '★' : '☆';
+      b.onclick = () => { reviewRating = i; renderStars(); if (reviewMsg) reviewMsg.textContent = ''; };
+      reviewStars.appendChild(b);
+    }
+  }
+  renderStars();
+  if (reviewSend) reviewSend.addEventListener('click', async () => {
+    if (!currentTaskId) { if (reviewMsg) reviewMsg.textContent = 'Сначала переведите файл'; return; }
+    if (reviewRating < 1) { if (reviewMsg) reviewMsg.textContent = 'Поставьте оценку от 1 до 5'; return; }
+    reviewSend.disabled = true;
+    try {
+      const fd = new FormData();
+      fd.append('task_id', currentTaskId);
+      fd.append('rating', String(reviewRating));
+      fd.append('comment', ((reviewText && reviewText.value) || '').trim());
+      const r = await fetch('/review', { method: 'POST', body: fd, credentials: 'same-origin' });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        const det = d && d.detail;
+        throw new Error((det && (det.message || det)) || ('HTTP ' + r.status));
+      }
+      if (reviewMsg) reviewMsg.textContent = d.updated ? 'Отзыв обновлён — спасибо!' : (d.published ? 'Спасибо за отзыв!' : 'Отзыв отправлен на проверку.');
+    } catch (e) {
+      if (reviewMsg) reviewMsg.textContent = e.message || 'Не удалось отправить';
+    } finally {
+      reviewSend.disabled = false;
+    }
+  });
+
+  (async () => {
+    const box = document.getElementById('reviewsLine');
+    if (!box) return;
+    try {
+      const r = await fetch('/reviews.json?limit=1', { credentials: 'same-origin' });
+      if (!r.ok) return;
+      const d = await r.json();
+      if (d && d.count > 0) {
+        const n = Math.round(d.avg || 0);
+        const stars = '★'.repeat(n) + '☆'.repeat(5 - n);
+        box.innerHTML = '<a href="/reviews" style="color:var(--accent);text-decoration:none;font-weight:600">' +
+          stars + ' ' + Number(d.avg).toFixed(1) + ' из 5 · ' + d.count + ' отзывов</a>';
+        box.style.display = 'block';
+      }
+    } catch (e) {}
+  })();
 
   downloadOriginalBtn.addEventListener('click', async () => {
     if (!currentTaskId) return;
