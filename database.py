@@ -214,6 +214,20 @@ def init_db() -> None:
                 used_by TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_codes_session ON access_codes(session_id);
+            CREATE TABLE IF NOT EXISTS reviews (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT UNIQUE,
+                sid TEXT,
+                rating INTEGER NOT NULL,
+                text TEXT,
+                engine TEXT,
+                target_lang TEXT,
+                rows INTEGER DEFAULT 0,
+                published INTEGER DEFAULT 1,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX IF NOT EXISTS idx_reviews_created ON reviews(created_at);
+            CREATE INDEX IF NOT EXISTS idx_reviews_published ON reviews(published, created_at);
             """
         )
 
@@ -437,3 +451,91 @@ def db_info() -> Dict[str, Any]:
     except Exception as exc:
         info["error"] = str(exc)
     return info
+
+# --- reviews ---------------------------------------------------------------
+
+REVIEW_MAX_TEXT = 500
+_BAD_LINK_RE = re.compile(r"(https?://|www\.|t\.me/|@[A-Za-z0-9_]{4,})", re.I)
+
+
+def add_review(task_id: str, sid: str, rating: int, text: str = "",
+               engine: str = "", target_lang: str = "", rows: int = 0) -> dict:
+    """Upsert one review per task_id. Returns {ok, rating, published, updated}."""
+    try:
+        rating = int(rating)
+    except (TypeError, ValueError):
+        rating = 0
+    if rating < 1 or rating > 5:
+        return {"ok": False, "reason": "rating"}
+    tid = str(task_id or "").strip()[:64]
+    if not tid:
+        return {"ok": False, "reason": "task"}
+    body = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(text or "")).strip()[:REVIEW_MAX_TEXT]
+    published = 0 if _BAD_LINK_RE.search(body) else 1
+    try:
+        with get_db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT id FROM reviews WHERE task_id = ?", (tid,)).fetchone()
+            if row is not None:
+                conn.execute(
+                    "UPDATE reviews SET rating = ?, text = ?, published = ?, engine = ?, "
+                    "target_lang = ?, rows = ? WHERE task_id = ?",
+                    (rating, body, published, str(engine or "")[:32], str(target_lang or "")[:16], int(rows or 0), tid),
+                )
+                updated = True
+            else:
+                conn.execute(
+                    "INSERT INTO reviews (task_id, sid, rating, text, engine, target_lang, rows, published) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (tid, str(sid or ""), rating, body, str(engine or "")[:32], str(target_lang or "")[:16], int(rows or 0), published),
+                )
+                updated = False
+        return {"ok": True, "rating": rating, "published": bool(published), "updated": updated}
+    except Exception as exc:
+        logger.warning("add_review failed: %s", exc)
+        return {"ok": False, "reason": "db"}
+
+
+def get_review_for_task(task_id: str) -> Optional[dict]:
+    try:
+        with get_db() as conn:
+            row = conn.execute("SELECT * FROM reviews WHERE task_id = ?", (str(task_id or ""),)).fetchone()
+        return dict(row) if row is not None else None
+    except Exception:
+        return None
+
+
+def review_stats(by_engine: bool = False) -> dict:
+    out = {"count": 0, "avg": 0.0, "dist": {}, "engines": []}
+    try:
+        with get_db() as conn:
+            row = conn.execute("SELECT COUNT(*) AS n, AVG(rating) AS a FROM reviews WHERE published = 1").fetchone()
+            out["count"] = int(row["n"] or 0) if row is not None else 0
+            out["avg"] = round(float(row["a"] or 0), 2) if row is not None else 0.0
+            for r in conn.execute("SELECT rating, COUNT(*) AS n FROM reviews WHERE published = 1 GROUP BY rating").fetchall():
+                out["dist"][str(int(r["rating"]))] = int(r["n"])
+            if by_engine:
+                for r in conn.execute(
+                    "SELECT engine, COUNT(*) AS n, AVG(rating) AS a FROM reviews "
+                    "WHERE published = 1 AND engine IS NOT NULL AND engine <> '' GROUP BY engine"
+                ).fetchall():
+                    out["engines"].append({"engine": r["engine"], "count": int(r["n"]), "avg": round(float(r["a"] or 0), 2)})
+    except Exception as exc:
+        logger.warning("review_stats failed: %s", exc)
+    return out
+
+
+def list_reviews(limit: int = 50, offset: int = 0) -> List[dict]:
+    try:
+        limit = max(1, min(200, int(limit or 50)))
+        offset = max(0, int(offset or 0))
+        with get_db() as conn:
+            rows = conn.execute(
+                "SELECT task_id, rating, text, engine, target_lang, rows, created_at "
+                "FROM reviews WHERE published = 1 ORDER BY id DESC LIMIT ? OFFSET ?",
+                (limit, offset),
+            ).fetchall()
+        return [dict(r) for r in rows]
+    except Exception as exc:
+        logger.warning("list_reviews failed: %s", exc)
+        return []
