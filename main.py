@@ -1,5 +1,6 @@
 import io, os, re, json, uuid, time, copy, hashlib, logging, asyncio, ipaddress, types, socket
 import shutil
+import glob
 import contextlib, tempfile, unicodedata, random, importlib.util
 import sqlite3
 import inspect
@@ -672,6 +673,7 @@ TRIAL_REFUND_FALLBACK_RATIO = min(1.0, max(0.0, float(_clean_env("TRIAL_REFUND_F
 YANDEX_BATCH_SIZE = max(1, int(_clean_env("YANDEX_BATCH_SIZE", "25")))
 GIGACHAT_BATCH_SIZE = max(1, int(_clean_env("GIGACHAT_BATCH_SIZE", "8")))
 BATCH_CONCURRENCY = max(1, int(_clean_env("BATCH_CONCURRENCY", "6")))
+POLISH_BATCH_SIZE = max(1, int(_clean_env("POLISH_BATCH_SIZE", "48")))
 YANDEX_CONCURRENCY = max(1, int(_clean_env("YANDEX_CONCURRENCY", "8")))
 YANDEX_TIMEOUT = float(_clean_env("YANDEX_TIMEOUT", "35"))
 YANDEX_TIMEOUT_SINGLE = float(_clean_env("YANDEX_TIMEOUT_SINGLE", "25"))
@@ -1112,6 +1114,10 @@ async def _periodic_cache_cleanup():
     while True:
         await asyncio.sleep(6 * 3600)
         try:
+            await asyncio.to_thread(_sweep_temp_files)
+        except Exception as e:
+            log.warning("Temp sweep: %s", e)
+        try:
             cutoff = (datetime.now() - timedelta(days=CACHE_TTL_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
             with get_db() as conn:
                 conn.execute("DELETE FROM translation_cache WHERE created_at < ?", (cutoff,))
@@ -1133,6 +1139,7 @@ async def lifespan(app: FastAPI):
     if not ACCESS_CODE_ENABLED:
         log.warning("database.py без таблицы access_codes — коды доступа отключены. Задеплойте новый database.py")
     _ensure_ip_trials_table()
+    await asyncio.to_thread(_sweep_temp_files)
     log.info("DB init. Yandex=%s (model=%s), Giga=%s, Pay=%s, batch=%d, conc=%d", bool(yandexgpt_client), YC_MODEL, bool(cloudru_client), PAYMENTS_ENABLED, YANDEX_BATCH_SIZE, YANDEX_CONCURRENCY)
     tasks = [spawn(_periodic_cache_cleanup()), spawn(_cleanup_payment_locks()), spawn(_payments_reconcile_loop()), spawn(_keepalive_loop()), spawn(_probe_gigachat()), spawn(_gigachat_reprobe_loop()), spawn(_tasks_watchdog())]
     if os.getenv("TELEGRAM_BOT_TOKEN", "").strip():
@@ -2109,6 +2116,14 @@ async def translate_hybrid(text: str, target_lang: str, context: Optional[List[s
                 _breaker_hybrid.record_failure()
                 log.warning("Hybrid fail: %s", e)
             return base
+def _orig_similar(a: str, b: str) -> bool:
+    wa = set(re.findall(r"[a-zа-яё0-9]+", (a or "").lower()))
+    wb = set(re.findall(r"[a-zа-яё0-9]+", (b or "").lower()))
+    if not wa or not wb:
+        return (a or "").strip() == (b or "").strip()
+    return len(wa & wb) >= 0.5 * min(len(wa), len(wb))
+
+
 def detect_duplicates(rows: List[dict]) -> Dict[str, List[int]]:
     same, consec, literal = [], [], []
     seen: Dict[str, str] = {}
@@ -2117,15 +2132,14 @@ def detect_duplicates(rows: List[dict]) -> Dict[str, List[int]]:
         t_k = r["translated"].strip().lower()
         o_k = (r.get("original") or "").strip().lower()
         if r.get("already_target"):
-            # строка уже на целевом языке — это не "непереведённая" строка
             prev = t_k
             continue
         if o_k and t_k and t_k == o_k and len(t_k) >= 3:
             literal.append(r["index"])
-        if t_k and t_k == prev and len(t_k) >= 5:
+        if t_k and t_k == prev and len(t_k) >= 10:
             consec.append(r["index"])
-        if t_k and len(t_k) >= 5:
-            if t_k in seen and seen[t_k] != o_k:
+        if t_k and len(t_k) >= 14:
+            if t_k in seen and seen[t_k] != o_k and not _orig_similar(seen[t_k], o_k):
                 same.append(r["index"])
             else:
                 seen[t_k] = o_k
@@ -2507,6 +2521,23 @@ def _save_original(task, data: bytes) -> None:
         task.original_bytes = data
 
 
+def _sweep_temp_files(max_age_sec: int = 3600) -> int:
+    """Удаляет наши временные файлы старше часа (после OOM/перезапуска)."""
+    removed = 0
+    now = time.time()
+    for prefix in ("orig_", "task_", "vin_"):
+        for path in glob.glob(os.path.join(tempfile.gettempdir(), prefix + "*")):
+            try:
+                if now - os.path.getmtime(path) > max_age_sec:
+                    os.unlink(path)
+                    removed += 1
+            except Exception:
+                pass
+    if removed:
+        log.info("Temp sweep: удалено %d файлов", removed)
+    return removed
+
+
 def _cleanup_task_files(task) -> None:
     _cleanup_output(getattr(task, "output_path", ""))
     _cleanup_output(getattr(task, "original_path", ""))
@@ -2691,16 +2722,18 @@ async def translate_parsed(parsed, ext, target_lang, output_format, task, offset
             _todo = [i for i in range(len(base)) if (base[i] or "").strip() != (chunk_originals[i] or "").strip()]
             if _polish_available() and _todo:
                 res = list(base)
-                _sub = await translate_gigachat_polish_batch([chunk_originals[i] for i in _todo], [base[i] for i in _todo], target_lang, glossary, tone=task.tone)
-                for _j, _i in enumerate(_todo):
-                    _cand = (_sub[_j] or "").strip()
-                    if not _cand:
-                        continue
-                    if _cand == (chunk_originals[_i] or "").strip():
-                        continue
-                    if _latin_ratio(_cand) > _latin_ratio(base[_i]) + 0.2:
-                        continue
-                    res[_i] = _sub[_j]
+                for _s in range(0, len(_todo), POLISH_BATCH_SIZE):
+                    _seg = _todo[_s:_s + POLISH_BATCH_SIZE]
+                    _sub = await translate_gigachat_polish_batch([chunk_originals[i] for i in _seg], [base[i] for i in _seg], target_lang, glossary, tone=task.tone)
+                    for _j, _i in enumerate(_seg):
+                        _cand = (_sub[_j] or "").strip()
+                        if not _cand:
+                            continue
+                        if _cand == (chunk_originals[_i] or "").strip():
+                            continue
+                        if _latin_ratio(_cand) > _latin_ratio(base[_i]) + 0.2:
+                            continue
+                        res[_i] = _sub[_j]
             else:
                 _log_polish_skip()
                 res = base
@@ -3034,13 +3067,14 @@ def build_qc_html(task: Task) -> str:
     cps = task.cps_stats or {}
     enc = task.encoding_info or {}
     issues = []
-    for k in ("same_translation_diff_origin", "consecutive_duplicates", "untranslated_literal"):
-        if cps.get(k):
-            issues.append(f"{_esc(k)}: {_esc(cps[k])}")
+    _ISSUE_NAMES = {"same_translation_diff_origin": "Дубль перевода при разных оригиналах",
+                    "consecutive_duplicates": "Повтор подряд",
+                    "untranslated_literal": "Совпал с оригиналом"}
+    for _k, _nm in _ISSUE_NAMES.items():
+        if cps.get(_k):
+            issues.append(f"{_nm}: {_esc(cps[_k])}")
     if not task.styles_preserved:
         issues.append(f"Потеряно тегов ASS: {_esc(task.tags_before - task.tags_after)}")
-    if task.retimed:
-        issues.append(f"Retimed: {_esc(task.retimed)}")
     fb_count = sum(1 for r in rows if r.get("fallback") and not r.get("already_target"))
     if fb_count:
         issues.append(f"Сбой движка: {_esc(fb_count)}")

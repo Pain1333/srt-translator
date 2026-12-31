@@ -341,6 +341,7 @@
     <button type="button" class="qc-chip" data-filter="issues">Проблемы <span data-count="issues"></span></button>
     <button type="button" class="qc-chip" data-filter="untr">Не переведено / сбой <span data-count="untr"></span></button>
     <button type="button" class="qc-chip" data-filter="cps">Длина / CPS <span data-count="cps"></span></button>
+    <button type="button" class="qc-chip" data-filter="long">Только длинные <span data-count="long"></span></button>
     <button type="button" class="qc-chip" data-filter="dup">Дубли <span data-count="dup"></span></button>
     <button type="button" class="qc-chip" data-filter="edited">Изменённые <span data-count="edited"></span></button>
   </div>
@@ -446,6 +447,7 @@
     }
     if (saved.lang) $('lang').value = saved.lang;
     if (saved.bilingual) $('bilingual').checked = true;
+    if (saved.tone && $('tone')) $('tone').value = saved.tone;
   };
   setDefaults();
 
@@ -453,7 +455,8 @@
     const engine = document.querySelector('input[name="engine"]:checked')?.value;
     const lang = $('lang').value;
     const bilingual = $('bilingual').checked;
-    localStorage.setItem('subsSettings', JSON.stringify({ engine, lang, bilingual }));
+    const tone = $('tone')?.value || 'neutral';
+    localStorage.setItem('subsSettings', JSON.stringify({ engine, lang, bilingual, tone }));
   };
   form.addEventListener('change', saveSettings);
 
@@ -946,7 +949,7 @@
     return !!(
       r.too_long || r.untranslated || r.fallback || r.duplicate ||
       r.is_literal_dup || r.is_consecutive_dup || r.is_translation_dup ||
-      r.cps_flag === 'fast' || r.cps_flag === 'slow' ||
+      r.cps_flag === 'fast' ||
       (r.warnings && r.warnings.length)
     );
   }
@@ -968,6 +971,7 @@
     if (currentFilter === 'untr') return isUntranslatedRow(r);
     if (currentFilter === 'cps') return isCpsRow(r);
     if (currentFilter === 'dup') return isDupRow(r);
+    if (currentFilter === 'long') return !!r.too_long;
     if (currentFilter === 'edited') return edits[r.index] !== undefined && edits[r.index] !== r.translated;
     return true;
   }
@@ -989,6 +993,7 @@
       untr: rows.filter(isUntranslatedRow).length,
       cps: rows.filter(isCpsRow).length,
       dup: rows.filter(isDupRow).length,
+      long: rows.filter(r => r.too_long).length,
       edited: rows.filter(r => edits[r.index] !== undefined && edits[r.index] !== r.translated).length,
     };
     document.querySelectorAll('#qcChips [data-count]').forEach(el => {
@@ -1566,6 +1571,7 @@
     const fd = new FormData();
     fd.append('file', f);
     fd.append('target_lang', $('videoLang').value);
+      fd.append('tone', $('tone')?.value || 'neutral');
     fd.append('engine', document.querySelector('input[name="engine"]:checked')?.value || 'yandexgpt');
     $('videoStatus').textContent = 'Загружаем и распознаём (может занять минуту)…';
 
@@ -1605,6 +1611,7 @@
       const fd = new FormData();
       fd.append('url', url);
       fd.append('target_lang', $('videoLang').value);
+      fd.append('tone', $('tone')?.value || 'neutral');
       fd.append('engine', document.querySelector('input[name="engine"]:checked')?.value || 'yandexgpt');
       fd.append('output_format', 'original');
       fd.append('bilingual', '0');
