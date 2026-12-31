@@ -185,7 +185,10 @@
 </div>
 
 <div id="historyCard" class="card" style="display:none">
-  <h3 style="font-size:15px;margin-bottom:12px;font-weight:600">📁 Недавние задачи</h3>
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+    <h3 style="font-size:15px;margin:0;font-weight:600">📁 Недавние задачи</h3>
+    <button type="button" id="historyClear" style="width:auto;margin:0;padding:4px 10px;font-size:12px;background:transparent;color:var(--muted);border:1px solid var(--border);border-radius:8px;cursor:pointer">Очистить</button>
+  </div>
   <div id="historyList" style="font-size:13px"></div>
 </div>
 
@@ -921,7 +924,7 @@
       let hist = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
       hist = hist.filter(h => h.id !== taskId);
       hist.unshift({ id: taskId, filename, date: Date.now() });
-      hist = hist.slice(0, 10);
+      hist = hist.slice(0, 5);
       localStorage.setItem(HISTORY_KEY, JSON.stringify(hist));
       renderHistory();
     } catch {}
@@ -929,14 +932,29 @@
 
   function renderHistory() {
     try {
-      const hist = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+      let hist = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+      hist = hist.slice(0, 5);
       if (!hist.length) { $('historyCard').style.display = 'none'; return; }
       $('historyCard').style.display = 'block';
       $('historyList').innerHTML = hist.map(h => {
         const d = new Date(h.date);
         const dt = d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-        return `<div style="padding:8px 0;border-bottom:1px solid var(--border)"><a href="/preview/${h.id}" style="color:var(--accent);text-decoration:none;font-weight:500" onclick="return openHistory(event, '${h.id}')">${escapeHtml(h.filename)}</a> <span style="color:var(--muted);font-size:11px;margin-left:6px">${dt}</span></div>`;
+        return `<div style="padding:8px 0;border-bottom:1px solid var(--border);display:flex;gap:8px;align-items:baseline"><a href="/preview/${h.id}" title="${escapeHtml(h.filename)}" style="color:var(--accent);text-decoration:none;font-weight:500;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" onclick="return openHistory(event, '${h.id}')">${escapeHtml(h.filename)}</a><span style="color:var(--muted);font-size:11px;flex:0 0 auto">${dt}</span></div>`;
       }).join('');
+    } catch {}
+  }
+
+  function clearHistory() {
+    try { localStorage.removeItem(HISTORY_KEY); } catch {}
+    renderHistory();
+  }
+
+  function dropHistory(taskId) {
+    try {
+      let hist = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+      hist = hist.filter(h => h.id !== taskId);
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(hist));
+      renderHistory();
     } catch {}
   }
 
@@ -944,7 +962,7 @@
     ev.preventDefault();
     try {
       const res = await fetch(`/preview/${taskId}`);
-      if (!res.ok) throw new Error('Задача истекла');
+      if (!res.ok) { dropHistory(taskId); throw new Error('Задача истекла'); }
       const data = await res.json();
       currentTaskId = taskId;
       loadEditsForTask(taskId);
@@ -954,6 +972,7 @@
     return false;
   };
   renderHistory();
+  document.getElementById('historyClear')?.addEventListener('click', clearHistory);
   restorePayFallback();
 
   function editsKey(taskId) { return 'subtitle_edits_' + taskId; }
