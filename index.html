@@ -39,6 +39,23 @@
   }
   @keyframes textShimmer { 0% { background-position: 0% center; } 100% { background-position: 300% center; } }
 
+  .demo-card { padding: 18px 20px; }
+  .demo-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
+  .demo-head h2 { font-size: 18px; margin: 0; }
+  .demo-badge { font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: #dbeafe; color: #1d4ed8; white-space: nowrap; }
+  .demo-sub { font-size: 13px; color: var(--muted); margin: 0 0 14px; }
+  .demo-rows { display: flex; flex-direction: column; gap: 10px; }
+  .demo-row { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; background: var(--bg); }
+  .demo-ts { font-size: 11px; font-family: monospace; color: var(--muted); margin-bottom: 6px; }
+  .demo-orig { font-size: 13px; color: var(--muted); line-height: 1.45; margin-bottom: 6px; }
+  .demo-tr { font-size: 15px; line-height: 1.45; }
+  .demo-flags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+  .demo-flag { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+  .demo-flag-wrap { background: #dbeafe; color: #1d4ed8; }
+  .demo-flag-cps { background: #fee2e2; color: #b91c1c; }
+  .demo-cta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 14px; }
+  .demo-btn { display: inline-block; padding: 10px 16px; border-radius: 10px; background: var(--accent); color: #fff; text-decoration: none; font-weight: 700; font-size: 14px; }
+  .demo-note { font-size: 12px; color: var(--muted); }
   #previewCard { padding: 14px; }
   .qc-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 12px; }
   .qc-toolbar input[type="search"] { flex: 1 1 180px; min-width: 150px; margin: 0; padding: 10px 12px; font-size: 16px; }
@@ -127,45 +144,44 @@
   </p>
 </div>
 
+<!-- Демо: было → стало -->
+<div class="card demo-card" id="demoCard">
+  <div class="demo-head">
+    <h2>Как это выглядит</h2>
+    <span class="demo-badge">Пример перевода</span>
+  </div>
+  <p class="demo-sub">Тайм-коды, стили и разбивка строк сохраняются. Ниже — реальный результат сервиса.</p>
+  <div class="demo-rows">
+    <div class="demo-row">
+      <div class="demo-ts">00:00:12,480 → 00:00:15,120</div>
+      <div class="demo-orig">I'm Rob Lowe and this is the Season of Champions.</div>
+      <div class="demo-tr">Я Роб Лоу, и это Сезон чемпионов.</div>
+    </div>
+    <div class="demo-row">
+      <div class="demo-ts">00:00:20,370 → 00:00:22,637</div>
+      <div class="demo-orig">and is literally going for people's throats.</div>
+      <div class="demo-tr">буквально вцепляясь в глотку каждому.</div>
+      <div class="demo-flags">
+        <span class="demo-flag demo-flag-wrap">📏 51 → 25</span>
+        <span class="demo-flag demo-flag-cps">⚡ 20.8 → 16</span>
+      </div>
+    </div>
+    <div class="demo-row">
+      <div class="demo-ts">00:00:39,570 → 00:00:42,365</div>
+      <div class="demo-orig">Tic-Tac-Toe.</div>
+      <div class="demo-tr">Крестики-нолики.</div>
+    </div>
+  </div>
+  <div class="demo-cta">
+    <a href="#form" class="demo-btn">Попробовать на своём файле ↓</a>
+    <span class="demo-note">3 бесплатные попытки · без регистрации</span>
+  </div>
+</div>
 <div class="benefits">
   <div class="benefit"><div class="benefit-icon">🎨</div><div class="benefit-body"><h3>Стили ASS/SSA сохраняются</h3><p>Теги защищены от перевода и проверяются после него.</p></div></div>
   <div class="benefit"><div class="benefit-icon">⏱️</div><div class="benefit-body"><h3>Retiming CPS</h3><p>Если перевод длинный — автоматически удлиняем тайминг.</p></div></div>
   <div class="benefit"><div class="benefit-icon">📏</div><div class="benefit-body"><h3>Проверка длины</h3><p>Строки &gt;42 символов подсвечиваются (Netflix).</p></div></div>
   <div class="benefit"><div class="benefit-icon">🎬</div><div class="benefit-body"><h3>Видео и аудио</h3><p>MP4, MOV, MP3 → Whisper → SRT → перевод.</p></div></div>
-</div>
-
-<!-- КАТАЛОГ УСЛУГ И ЦЕНЫ -->
-<div class="card" id="catalogCard">
-  <h3 style="font-size:16px;margin-bottom:12px;font-weight:700">📦 Услуги и цены</h3>
-  <div style="font-size:14px;line-height:1.55;margin-bottom:12px">
-    <p style="margin-bottom:8px">
-      <strong>Услуга:</strong> онлайн-перевод субтитров и текста (SRT, ASS/SSA, VTT, SUB, LRC), а также распознавание речи из видео и аудио с последующим переводом.
-    </p>
-    <p style="margin-bottom:6px;font-size:15px">
-      <strong>Тариф «Безлимит на 30 дней» — 299 ₽</strong>
-    </p>
-    <p style="font-size:12px;color:var(--muted)">
-      Фиксированная цена. Входит: до 5 файлов за раз, все форматы, сохранение стилей ASS/SSA, ретайминг CPS, 3 движка (YandexGPT, GigaChat, Гибрид), двуязычные субтитры, глоссарий до 10 терминов, предпросмотр с QC-подсветкой, QC-отчёт, видео/аудио → Whisper → перевод, авто-кодировки в UTF-8, кэш переводов 60 дней.
-    </p>
-  </div>
-
-  {% if unlimited %}
-    <div style="color:#10b981;font-weight:600;font-size:14px">✓ Подписка активна</div>
-    <div id="codeBox" style="margin-top:8px;font-size:13px;color:var(--muted)">
-      🔑 Код доступа для бота: <b id="codeVal" style="color:var(--text);letter-spacing:0.05em">…</b>
-      <span style="font-size:11px">— отправьте его боту командой <code>/code КОД</code></span>
-    </div>
-  {% elif payments_enabled %}
-    <div id="emailBlock" style="margin-bottom:10px;">
-      <input type="email" id="payEmail" required placeholder="Введите Email (для чека и доступа)" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:16px; text-align:center;">
-    </div>
-    <button id="payBtn" type="button" class="pay-btn">Оплатить подписку — 299 ₽</button>
-    <p style="margin-top:10px;font-size:12px;color:var(--muted);text-align:center">Что входит в подписку, чем отличаются движки и как пользоваться ботом — <a href="/about" style="color:var(--accent);text-decoration:none;font-weight:600">на странице «О сервисе»</a> · <a href="https://t.me/Yessnapbot" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;font-weight:600">@Yessnapbot</a></p>
-    <div id="payFallback" style="display:none;margin-top:12px"></div>
-  {% else %}
-    <div style="font-size:12px;color:var(--muted)">Онлайн-оплата временно недоступна.</div>
-  {% endif %}
-  <p id="reviewsLine" style="display:none;margin-top:10px;font-size:13px;text-align:center;color:var(--muted)"></p>
 </div>
 
 <div id="historyCard" class="card" style="display:none">
@@ -220,7 +236,7 @@
   <div class="field">
     <label class="text-label" for="glossaryInput">Глоссарий (опционально)</label>
     <textarea id="glossaryInput" placeholder="Один термин на строку: Stark → Старк&#10;Hogwarts → Хогвартс" rows="3"></textarea>
-    <small style="font-size:12px;color:var(--muted);display:block;margin-top:6px">До 10 пар. Если не заполнить — построим автоматически.</small>
+    <small style="font-size:12px;color:var(--muted);display:block;margin-top:6px">До 10 пар.</small>
   </div>
 
   <div class="field">
@@ -375,6 +391,41 @@
     <input type="number" id="timeShift" value="0" step="100" min="-60000" max="60000" style="width:120px;padding:8px 10px;font-size:16px">
     <span style="color:var(--muted)">мс (отрицательное — раньше)</span>
   </div>
+</div>
+
+<!-- КАТАЛОГ УСЛУГ И ЦЕНЫ -->
+<div class="card" id="catalogCard">
+  <h3 style="font-size:16px;margin-bottom:12px;font-weight:700">📦 Услуги и цены</h3>
+  <div style="text-align:center;margin-bottom:14px">
+    <div style="font-size:28px;font-weight:800;line-height:1.1">299 ₽</div>
+    <div style="font-size:13px;color:var(--muted)">за 30 дней · без ограничений по количеству переводов</div>
+  </div>
+  <ul style="list-style:none;padding:0;margin:0 0 14px;font-size:13px;line-height:1.75">
+    <li>✓ Все форматы: SRT, ASS/SSA, VTT, SUB, LRC</li>
+    <li>✓ Стили ASS/SSA и тайм-коды сохраняются</li>
+    <li>✓ Ретайминг CPS и автоперенос длинных строк</li>
+    <li>✓ Три движка: YandexGPT, GigaChat, Гибрид</li>
+    <li>✓ Двуязычные субтитры и глоссарий до 10 терминов</li>
+    <li>✓ Предпросмотр с правками и QC-отчёт</li>
+  </ul>
+
+  {% if unlimited %}
+    <div style="color:#10b981;font-weight:600;font-size:14px">✓ Подписка активна</div>
+    <div id="codeBox" style="margin-top:8px;font-size:13px;color:var(--muted)">
+      🔑 Код доступа для бота: <b id="codeVal" style="color:var(--text);letter-spacing:0.05em">…</b>
+      <span style="font-size:11px">— отправьте его боту командой <code>/code КОД</code></span>
+    </div>
+  {% elif payments_enabled %}
+    <div id="emailBlock" style="margin-bottom:10px;">
+      <input type="email" id="payEmail" required placeholder="Введите Email (для чека и доступа)" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:16px; text-align:center;">
+    </div>
+    <button id="payBtn" type="button" class="pay-btn">Оплатить подписку — 299 ₽</button>
+    <p style="margin-top:10px;font-size:12px;color:var(--muted);text-align:center">Что входит в подписку, чем отличаются движки и как пользоваться ботом — <a href="/about" style="color:var(--accent);text-decoration:none;font-weight:600">на странице «О сервисе»</a> · <a href="https://t.me/Yessnapbot" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;font-weight:600">@Yessnapbot</a></p>
+    <div id="payFallback" style="display:none;margin-top:12px"></div>
+  {% else %}
+    <div style="font-size:12px;color:var(--muted)">Онлайн-оплата временно недоступна.</div>
+  {% endif %}
+  <p id="reviewsLine" style="display:none;margin-top:10px;font-size:13px;text-align:center;color:var(--muted)"></p>
 </div>
 {% endblock %}
 

@@ -25,7 +25,6 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from openai import AsyncOpenAI
 import httpx
-import requests
 
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
@@ -658,6 +657,7 @@ ZIP_MAX_SIZE = 50 * 1024 * 1024
 MAX_VIDEO_SIZE = 100 * 1024 * 1024
 MAX_CONCURRENT_VIDEO_TASKS = max(1, int(_clean_env("MAX_CONCURRENT_VIDEO_TASKS", "1")))
 TASK_TTL = max(60, int(_clean_env("TASK_TTL", "300") or 300))
+TASK_TTL_DONE = max(60, int(_clean_env("TASK_TTL_DONE", "21600")))
 MAX_TASKS = 200
 MAX_CONCURRENT_TASKS_GLOBAL = max(1, int(_clean_env("MAX_CONCURRENT_TASKS_GLOBAL", "3") or 3))
 MAX_TASK_SECONDS = max(60, int(_clean_env("MAX_TASK_SECONDS", "3600") or 3600))
@@ -2372,9 +2372,11 @@ class Task:
     filename: str = ""
     error: str = ""
     started_at: float = field(default_factory=time.time)
+    finished_at: float = 0.0
     translation_started_at: float = 0.0
     ext: str = ""
     output_format: str = ""
+    target_lang: str = ""
     bilingual: bool = False
     engine: str = "yandexgpt"
     engine_requested: str = ""
@@ -2546,7 +2548,7 @@ def _cleanup_task_files(task) -> None:
 
 def cleanup_tasks():
     now = time.time()
-    for k in [k for k, v in TASKS.items() if v.status in ("done", "error") and now - v.started_at > TASK_TTL]:
+    for k in [k for k, v in TASKS.items() if v.status in ("done", "error") and now - (v.finished_at or v.started_at) > TASK_TTL_DONE]:
         _cleanup_task_files(TASKS[k])
         TASKS.pop(k, None)
     if len(TASKS) > MAX_TASKS:
@@ -3141,6 +3143,7 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
         cleanup_tasks()
         task.status = "preparing"
         task.engine = engine
+        task.target_lang = target_lang
         task.message = "Разбираем файл…"
         task.stage = "parsing"
         task.files_total = len(files_data)
@@ -3262,6 +3265,7 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
             task.structured = all_rows
             task.structured_total = len(all_rows)
             task.progress = grand_total
+            task.finished_at = time.time()
             task.status = "error"
             task.stage = "error"
             task.error = f"Движок не перевёл {fb_count} из {len(all_rows)} строк — попытка не списана. Попробуйте другой движок."
@@ -3270,6 +3274,7 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
             return
         task.progress = grand_total
         task.files_done = task.files_total
+        task.finished_at = time.time()
         task.status = "done"
         task.stage = "done"
         task.message = "Готово" + (f" (ошибок: {len(failed)})" if failed else "")
@@ -3284,6 +3289,7 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
             task.trial_consumed = False
             with contextlib.suppress(Exception):
                 await asyncio.to_thread(_refund_trial_both, task.sid, getattr(task, "client_ip", ""), getattr(task, "client_bucket", ""))
+        task.finished_at = time.time()
         task.status = "error"
         task.stage = "error"
         task.error = "Отменено"
@@ -3300,6 +3306,7 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
         if task.trial_consumed:
             task.trial_consumed = False
             await asyncio.to_thread(_refund_trial_both, task.sid, task.client_ip, task.client_bucket)
+        task.finished_at = time.time()
         task.status = "error"
         task.stage = "error"
         task.error = "Отменено"
@@ -3313,6 +3320,7 @@ async def translate_batch(task_id, files_data, target_lang, output_format, bilin
         if task.trial_consumed:
             task.trial_consumed = False
             await asyncio.to_thread(_refund_trial_both, task.sid, task.client_ip, task.client_bucket)
+        task.finished_at = time.time()
         task.status = "error"
         task.stage = "error"
         task.error = str(e)
@@ -4675,9 +4683,6 @@ async def download_with_edits(task_id: str, request: Request, sid: Optional[str]
     cl = request.headers.get("content-length")
     if cl and cl.isdigit() and int(cl) > MAX_EDITS_SIZE:
         raise HTTPException(413, "Правки слишком большие")
-    if task.parsed_raw is None:
-        out_bytes = await asyncio.to_thread(_read_output, task)
-        return StreamingResponse(io.BytesIO(out_bytes), media_type="application/octet-stream", headers={"Content-Disposition": _cd_header(task.filename)})
     try:
         body = await request.json()
     except Exception:
@@ -4686,6 +4691,11 @@ async def download_with_edits(task_id: str, request: Request, sid: Optional[str]
     if not isinstance(raw_edits, dict):
         raise HTTPException(400, "edits должен быть объектом")
     edits = {str(k): str(v)[:2000] for k, v in raw_edits.items()}
+    if task.parsed_raw is None:
+        if edits:
+            raise HTTPException(400, detail={"message": "Правки для архива из нескольких файлов не поддерживаются. Скачайте «как есть» или переведите файлы по одному.", "action": "download_asis"})
+        out_bytes = await asyncio.to_thread(_read_output, task)
+        return StreamingResponse(io.BytesIO(out_bytes), media_type="application/octet-stream", headers={"Content-Disposition": _cd_header(task.filename)})
     try:
         time_shift_ms = int(body.get("time_shift_ms", 0))
     except (TypeError, ValueError):
@@ -5091,10 +5101,17 @@ async def diag_sber(request: Request) -> Any:
         return result
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
     try:
-        _rm = requests.get(f"{SBER_API_BASE}/models", headers=headers, timeout=30)
-        models_obj: Dict[str, Any] = {"status": _rm.status_code, "body_head": _rm.text[:1000]}
+        async with httpx.AsyncClient(timeout=30.0, verify=await _sber_verify_async()) as _cl:
+            _rm = await _cl.get(f"{SBER_API_BASE}/models", headers=headers)
+            _rm_status = _rm.status_code
+            _rm_text = _rm.text
+            try:
+                _rm_json = _rm.json()
+            except Exception:
+                _rm_json = None
+        models_obj: Dict[str, Any] = {"status": _rm_status, "body_head": _rm_text[:1000]}
         try:
-            parsed = _rm.json()
+            parsed = _rm_json
             items = None
             if isinstance(parsed, dict):
                 for k in ("data", "models", "items", "result"):
@@ -5131,8 +5148,11 @@ async def diag_sber(request: Request) -> Any:
     except Exception as e:
         result["models"] = {"error": str(e)}
     try:
-        _rc = requests.post(f"{SBER_API_BASE}/chat/completions", headers=headers, json={"model": SBER_MODEL, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 64}, timeout=30)
-        result["chat"] = {"status": _rc.status_code, "body_head": _rc.text[:1000]}
+        async with httpx.AsyncClient(timeout=30.0, verify=await _sber_verify_async()) as _cl:
+            _rc = await _cl.post(f"{SBER_API_BASE}/chat/completions", headers=headers, json={"model": SBER_MODEL, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 64})
+            _rc_status = _rc.status_code
+            _rc_text = _rc.text
+        result["chat"] = {"status": _rc_status, "body_head": _rc_text[:1000]}
     except Exception as e:
         result["chat"] = {"error": str(e)}
     return result
