@@ -1615,17 +1615,15 @@
       }
       const d = await res.json();
       if (!d.confirmation_url && !d.confirmation_token) throw new Error('Сервер не вернул ссылку на оплату');
+      if (d.confirmation_url) {
+        window.location.href = d.confirmation_url;
+        return;
+      }
       if (d.confirmation_token && d.confirmation_type === 'embedded') {
         const embedded = await tryEmbeddedPay(d.confirmation_token);
         if (embedded) { payBtn.disabled = false; payBtn.textContent = 'Оплатить подписку — 299 ₽'; return; }
       }
-      if (d.confirmation_url) {
-        renderPayFallback(d.confirmation_url, d.email_note);
-        payBtn.textContent = 'Получить ссылку ещё раз';
-        payBtn.disabled = false;
-        window.location.href = d.confirmation_url;
-        return;
-      }
+      renderPayFallback(d.confirmation_url || '', d.email_note);
       throw new Error('Нет ссылки на оплату');
     } catch (err) {
       alert(err.message);
