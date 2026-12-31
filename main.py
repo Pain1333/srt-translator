@@ -4626,7 +4626,8 @@ async def qc_report(task_id: str, request: Request, fmt: str = "txt", sid: Optio
         return HTMLResponse(await asyncio.to_thread(build_qc_html, task))
     report = await asyncio.to_thread(build_qc_report, task)
     base = task.filename.rsplit(".", 1)[0]
-    return StreamingResponse(io.BytesIO(report.encode("utf-8")), media_type="text/plain", headers={"Content-Disposition": _cd_header(f"QC_{base}.txt")})
+    _rep = "\ufeff" + report
+    return StreamingResponse(io.BytesIO(_rep.encode("utf-8")), media_type="text/plain; charset=utf-8", headers={"Content-Disposition": _cd_header(f"QC_{base}.txt")})
 
 
 def _read_file_bytes(path: str) -> bytes:
