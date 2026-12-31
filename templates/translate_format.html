@@ -1,6 +1,5 @@
 {% extends "base.html" %}
 {% block title %}{{ page.title }}{% endblock %}
-{% block description %}{{ page.description }}{% endblock %}
 
 {% block header %}
 <h1>{{ page.h1 }}</h1>
@@ -8,9 +7,60 @@
 {% endblock %}
 
 {% block content %}
-<!-- SEO-вводный текст -->
-<div class="card seo-intro" style="padding:20px 24px;margin-top:0">
+
+<div class="card" style="padding:20px 24px;margin-top:0">
   <p>{{ page.intro }}</p>
 </div>
 
-<!-- ... и дальше весь остальной контент как в index.html (trial-counter, форма, видео, preview) ... -->
+{% if page.how_to %}
+<div class="card">
+  <h2>Как перевести {{ page.format_ext }}?</h2>
+  <ol>
+    {% for step in page.how_to %}<li>{{ step }}</li>{% endfor %}
+  </ol>
+</div>
+{% endif %}
+
+{% if page.benefits %}
+<div class="card">
+  <h2>Почему это удобно</h2>
+  <ul>
+    {% for b in page.benefits %}<li>{{ b }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+{% if page.faq %}
+<div class="card">
+  <h2>Частые вопросы</h2>
+  {% for it in page.faq %}
+  <div style="margin-bottom:10px">
+    <div style="font-weight:600">{{ it.q }}</div>
+    <div style="color:var(--muted)">{{ it.a }}</div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>Перевести файл</h2>
+  <p>Откройте <a href="/">главную страницу</a> и загрузите файл {{ page.format_ext }} — 3 попытки бесплатно, без регистрации.</p>
+</div>
+
+{% if page.seo_text %}
+<div class="card">
+  <p>{{ page.seo_text }}</p>
+</div>
+{% endif %}
+
+{% if seo_pages %}
+<div class="card">
+  <p>Другие форматы:
+    {% for f, p in seo_pages.items() %}
+      {% if f != page.format_ext|replace('.', '') %}<a href="{{ p.path }}">{{ p.h1 }}</a> · {% endif %}
+    {% endfor %}
+  </p>
+</div>
+{% endif %}
+
+{% endblock %}
