@@ -3619,8 +3619,14 @@ def _apply_sid_cookie(resp, sid: str):
 async def index(request: Request, response: Response, sid: Optional[str] = Cookie(None)):
     sid = sid or uuid.uuid4().hex
     user = await aget_user(sid) or await aget_or_create_user(sid)
-    unlimited = await ais_unlimited(sid)
-    resp = templates.TemplateResponse("index.html", {"request": request, "languages": LANGUAGES, "engines": ENGINES, "unlimited": unlimited, "free_trials_used": user["free_trials_used"], "free_trials_total": FREE_TRIALS, "trials_left": max(0, FREE_TRIALS - user["free_trials_used"]), "canonical_url": f"{BASE_URL}/", "max_files": MAX_FILES_PER_REQUEST, "payments_enabled": PAYMENTS_ENABLED, "yandexgpt_available": bool(yandexgpt_client), "gigachat_available": _gigachat_available(), "gigachat_reason": (_gigachat_fatal_reason or _gigachat_last_error), "gigachat_retry_in": max(0, int(_gigachat_block_until - time.time()))})
+    unlimited, code_info = await asyncio.gather(
+        ais_unlimited(sid),
+        (asyncio.to_thread(_ensure_code_sync, sid) if ACCESS_CODE_ENABLED else asyncio.sleep(0, result=None)),
+    )
+    code_info = code_info or {}
+    resp = await asyncio.to_thread(
+        templates.TemplateResponse, "index.html", {"request": request, "languages": LANGUAGES, "engines": ENGINES, "unlimited": unlimited, "free_trials_used": user["free_trials_used"], "free_trials_total": FREE_TRIALS, "trials_left": max(0, FREE_TRIALS - user["free_trials_used"]), "canonical_url": f"{BASE_URL}/", "max_files": MAX_FILES_PER_REQUEST, "payments_enabled": PAYMENTS_ENABLED, "yandexgpt_available": bool(yandexgpt_client), "gigachat_available": _gigachat_available(), "gigachat_reason": (_gigachat_fatal_reason or _gigachat_last_error), "gigachat_retry_in": max(0, int(_gigachat_block_until - time.time()))}
+    )
     _apply_sid_cookie(resp, sid)
     if unlimited and ACCESS_CODE_ENABLED:
         code = ""

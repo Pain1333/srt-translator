@@ -105,12 +105,11 @@
   .qc-diff-text ins { background: #d1fae5; color: #065f46; text-decoration: underline; border-radius: 3px; padding: 0 2px; }
   .qc-diff-note { font-size: 11px; color: var(--muted); }
   .qc-revert { width: auto; margin: 0; padding: 3px 9px; font-size: 11px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); color: var(--muted); cursor: pointer; }
-  .edit-badge { display: inline-block; padding: 1px 8px; border-radius: 999px; background: #dbeafe; color: #1d4ed8; font-size: 11px; font-weight: 700; margin-left: 6px; }
   /* прогресс перевода */
   .progress-wrap{margin-top:14px;}
   .progress-bar{position:relative;height:10px;border-radius:999px;background:#e3e8ef;overflow:hidden;}
   .progress-fill{height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#2563eb,#8b5cf6);transition:width .4s ease;}
-  .progress-fill.indeterminate{width:100%!important;background:linear-gradient(90deg,#2563eb,#8b5cf6,#2563eb);background-size:200% 100%;animation:progPulse 1.8s linear infinite;}
+  .progress-fill
   @keyframes progPulse{0%{background-position:0% 0}100%{background-position:200% 0}}
   .progress-text{font-size:13px;color:var(--muted);text-align:center;margin-top:8px;}
   .progress-stats{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px;font-size:12px;color:var(--muted);line-height:1.5;}

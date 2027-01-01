@@ -142,7 +142,6 @@ def _hard_wrap(text: str, max_chars: int, is_ass: bool = False) -> str:
 def detect_untranslated(text: str, target_lang: str) -> bool:
     if not text.strip():
         return False
-    # скобки с латинским оригиналом (Связи (Connections)) — не признак непереведённого
     _t = re.sub(r"\([^()]*[A-Za-z][^()]*\)", " ", text)
     cleaned = _UNTRANSLATED_WHITELIST_RE.sub("", _t)
     if target_lang == "ru":
