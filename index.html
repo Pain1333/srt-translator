@@ -1067,7 +1067,7 @@
     };
     document.querySelectorAll('#qcChips [data-count]').forEach(el => {
       const k = el.dataset.count;
-      el.textContent = counts[k] ? `(${counts[k]})` : '';
+      el.textContent = counts[k] ? "(" + counts[k] + ")" : "";
     });
     refreshEditedBadge();
     updateDownloadLabel();
