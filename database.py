@@ -121,6 +121,7 @@ def _dedupe_emails_on(conn: sqlite3.Connection) -> int:
                            created_at
                     FROM users
                     WHERE email = ?
+                    ORDER BY rowid
                     """,
                     (email,),
                 ).fetchall()
@@ -143,7 +144,7 @@ def _dedupe_emails_on(conn: sqlite3.Connection) -> int:
             placeholders = ",".join("?" for _ in losers)
             try:
                 cur = conn.execute(
-                    f"UPDATE users SET email = NULL WHERE session_id IN ({placeholders})",
+                    f"UPDATE users SET email = NULL WHERE session_id IN ({placeholders}) ORDER BY rowid",
                     losers,
                 )
                 cleared += cur.rowcount if cur.rowcount and cur.rowcount > 0 else len(losers)
@@ -364,7 +365,8 @@ def redeem_code_atomic(code: str, sid: str, days: int):
         until = (base + timedelta(days=max(1, int(days)))).isoformat()
         conn.execute(
             "INSERT INTO users (session_id, unlimited_until, files_today, day, free_trials_used) "
-            "VALUES (?, ?, 0, ?, 0) ON CONFLICT(session_id) DO UPDATE SET unlimited_until = excluded.unlimited_until",
+            "VALUES (?, ?, 0, ?, 0) ON CONFLICT(session_id) DO UPDATE SET unlimited_until = excluded.unlimited_until, "
+            "files_today = 0, day = excluded.day, free_trials_used = 0",
             (sid, until, now.date().isoformat()))
     return until
 
